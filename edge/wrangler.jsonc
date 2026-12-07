@@ -1,0 +1,19 @@
+{
+  "name": "interledger",
+  "account_id": "f3ec53105d62084311b236c7b22a61c1",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-11-30",
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "interledger.lomi.africa",
+      "custom_domain": true,
+      "zone_name": "lomi.africa"
+    },
+    {
+      "pattern": "open.lomi.africa",
+      "custom_domain": true,
+      "zone_name": "lomi.africa"
+    }
+  ]
+}

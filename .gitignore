@@ -1,0 +1,15 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+keys/
+data/*.local.json
+data/runtime-*.json
+.DS_Store
+
+NOTES.md
+
+.wrangler/
+**/.wrangler/
