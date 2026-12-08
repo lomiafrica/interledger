@@ -12,6 +12,7 @@ import {
   encodeIlpPrepare,
 } from "../src/ilp/oer-packet.js";
 import {
+  isJsonObject,
   parseJsonObject,
   readObjectField,
   readStringField,
@@ -129,7 +130,8 @@ describe("External Open Payments, STREAM ILP-over-HTTP peering & 19,579-account 
     });
     assert.equal(peerRegRes.status, 201);
     const peerRegJson = parseJsonObject(await peerRegRes.text());
-    const issuedPeerToken = readStringField(peerRegJson, "incomingAuthToken") ?? "";
+    const issuedPeerToken =
+      readStringField(peerRegJson, "incomingAuthToken") ?? "";
     assert.ok(issuedPeerToken.startsWith("lomi_peer_"));
 
     // 2. Request GNAP grant on POST https://open.lomi.africa/
@@ -170,12 +172,18 @@ describe("External Open Payments, STREAM ILP-over-HTTP peering & 19,579-account 
     assert.equal(incRes.status, 201);
     const incJson = parseJsonObject(await incRes.text());
     const methods = Array.isArray(incJson.methods) ? incJson.methods : [];
-    const ilpMethod = methods[0] as Record<string, unknown>;
+    const ilpMethod = methods[0];
+    if (!isJsonObject(ilpMethod)) {
+      throw new TypeError("Expected an ILP method object");
+    }
     const ilpDestination = `${String(ilpMethod.ilpAddress)}.streamtag1`;
     const sharedSecretB64 = String(ilpMethod.sharedSecret);
 
     // 4. Compute genuine W3C/Interledger STREAM packet fulfillment & executionCondition (exact Rafiki behavior!)
-    const streamPayload = Buffer.from("encrypted-ilp-stream-frame-bytes", "utf8");
+    const streamPayload = Buffer.from(
+      "encrypted-ilp-stream-frame-bytes",
+      "utf8",
+    );
     const streamFulfillment = deriveStandardStreamPacketFulfillment(
       sharedSecretB64,
       streamPayload,

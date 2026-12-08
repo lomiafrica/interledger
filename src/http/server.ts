@@ -221,11 +221,8 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
       readHeader(req, "x-lomi-public-host") ??
       readHeader(req, "x-forwarded-host");
     const forwardedProto = readHeader(req, "x-forwarded-proto") ?? "http";
-    const hostHeader = (
-      forwardedHost?.split(",")[0]?.trim() ||
-      req.headers.host ||
-      "localhost"
-    );
+    const hostHeader =
+      forwardedHost?.split(",")[0]?.trim() || req.headers.host || "localhost";
     const parsedUrl = new URL(
       req.url ?? "/",
       `${forwardedProto}://${hostHeader}`,
@@ -658,12 +655,17 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
         // 2b. ILP-over-HTTP Peer Endpoint (`POST /op/ilp` or `POST /ilp` on open.*)
         if (method === "POST" && opSubpath === "/ilp") {
           const rawBuf = await readRequestBuffer(req);
-          const headers: Record<string, string> = {
+          type IlpUpstreamHeaders = {
+            "content-type": string;
+            authorization: string;
+            "x-ilp-fulfillment-hex"?: string;
+          };
+          const customPreimage = readHeader(req, "x-ilp-fulfillment-hex");
+          const headers: IlpUpstreamHeaders = {
             "content-type":
               readHeader(req, "content-type") ?? "application/octet-stream",
             authorization: readHeader(req, "authorization") ?? "",
           };
-          const customPreimage = readHeader(req, "x-ilp-fulfillment-hex");
           if (customPreimage) {
             headers["x-ilp-fulfillment-hex"] = customPreimage;
           }

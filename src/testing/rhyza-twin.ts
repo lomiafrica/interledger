@@ -1097,7 +1097,7 @@ export class RhyzaTwinNode {
 
           const destSegments = prepare.destination.split(".");
           // Accept `g.lomi.<intentId>` or `private.rhyza.lomi.<intentId>` (with optional trailing STREAM connection tag)
-          let intent = undefined as StoredIntent | undefined;
+          let intent: StoredIntent | undefined;
           for (let si = destSegments.length - 1; si >= 0; si -= 1) {
             const seg = destSegments[si] ?? "";
             const found = this.intents.get(seg);
@@ -1205,7 +1205,8 @@ export class RhyzaTwinNode {
               assetScale: intent.assetScale,
             };
           }
-          if (intent.metadata) completedIntentWebhook.metadata = intent.metadata;
+          if (intent.metadata)
+            completedIntentWebhook.metadata = intent.metadata;
           this.enqueueWebhook(
             "payment_intent.completed",
             completedIntentWebhook,
@@ -1341,11 +1342,15 @@ export class RhyzaTwinNode {
         const rawAccess = atReq.access;
         const accessList: JsonObject[] = Array.isArray(rawAccess)
           ? rawAccess.filter(
-              (x): x is JsonObject => typeof x === "object" && x !== null && !Array.isArray(x),
+              (x): x is JsonObject =>
+                typeof x === "object" && x !== null && !Array.isArray(x),
             )
           : [];
         if (accessList.length === 0) {
-          writeJson(res, 400, { error: "invalid_request", error_description: "access_token.access is required" });
+          writeJson(res, 400, {
+            error: "invalid_request",
+            error_description: "access_token.access is required",
+          });
           return;
         }
         const needsInteraction = accessList.some(
@@ -1436,12 +1441,18 @@ export class RhyzaTwinNode {
       }
 
       // --- OPEN PAYMENTS PUBLIC RESOURCE SERVER (`POST /open-payments/incoming-payments`, `POST /open-payments/quotes`, `GET /open-payments/quotes/:id`) ---
-      if (method === "POST" && pathname === "/open-payments/incoming-payments") {
+      if (
+        method === "POST" &&
+        pathname === "/open-payments/incoming-payments"
+      ) {
         const authHeader = readHeader(req, "authorization") ?? "";
         const gnapTok = authHeader.replace(/^GNAP\s+/i, "").trim();
         const tokRec = this.gnapTokens.get(gnapTok);
         if (!tokRec || tokRec.revoked || tokRec.expiresAtMs <= Date.now()) {
-          writeJson(res, 401, { error: "invalid_token", message: "Valid GNAP access token required" });
+          writeJson(res, 401, {
+            error: "invalid_token",
+            message: "Valid GNAP access token required",
+          });
           return;
         }
         const body = parseJsonObject(rawBody);
@@ -1450,11 +1461,15 @@ export class RhyzaTwinNode {
         const walletId = this.walletIdByPath.get(pathName);
         const wallet = walletId ? this.walletsById.get(walletId) : undefined;
         if (!wallet || !wallet.isActive) {
-          writeJson(res, 404, { error: `Wallet address '${walletAddressInput}' not found` });
+          writeJson(res, 404, {
+            error: `Wallet address '${walletAddressInput}' not found`,
+          });
           return;
         }
         const incObj = readObjectField(body, "incomingAmount");
-        const incVal = incObj ? readNumericTextOrNumber(incObj, "value") : undefined;
+        const incVal = incObj
+          ? readNumericTextOrNumber(incObj, "value")
+          : undefined;
         const id = randomUUID();
         const intent: StoredIntent = {
           id,
@@ -1462,7 +1477,8 @@ export class RhyzaTwinNode {
           walletAddressUrl: `${this.baseUrl}/${wallet.pathName}`,
           assetCode: wallet.assetCode,
           assetScale: wallet.assetScale,
-          incomingAmountMinor: incVal !== undefined ? parseMinorUnits(incVal) : undefined,
+          incomingAmountMinor:
+            incVal !== undefined ? parseMinorUnits(incVal) : undefined,
           receivedAmountMinor: 0,
           state: "PENDING",
           expiresAt: readStringField(body, "expiresAt"),
@@ -1470,7 +1486,11 @@ export class RhyzaTwinNode {
           createdAt: new Date().toISOString(),
         };
         this.intents.set(id, intent);
-        const derived = deriveSandboxStreamCredentials(this.idpSecret, this.ilpAddress, intent.id);
+        const derived = deriveSandboxStreamCredentials(
+          this.idpSecret,
+          this.ilpAddress,
+          intent.id,
+        );
         const payload: JsonObject = {
           id: `${this.baseUrl}/incoming-payments/${intent.id}`,
           walletAddress: intent.walletAddressUrl,
@@ -1509,7 +1529,10 @@ export class RhyzaTwinNode {
         const gnapTok = authHeader.replace(/^GNAP\s+/i, "").trim();
         const tokRec = this.gnapTokens.get(gnapTok);
         if (!tokRec || tokRec.revoked || tokRec.expiresAtMs <= Date.now()) {
-          writeJson(res, 401, { error: "invalid_token", message: "Valid GNAP access token required" });
+          writeJson(res, 401, {
+            error: "invalid_token",
+            message: "Valid GNAP access token required",
+          });
           return;
         }
         const body = parseJsonObject(rawBody);
@@ -1517,7 +1540,9 @@ export class RhyzaTwinNode {
         const receiverUrl = readRequiredString(body, "receiver");
         const senderPath = extractPathNameFromAddress(walletAddressInput);
         const senderWalletId = this.walletIdByPath.get(senderPath);
-        const senderWallet = senderWalletId ? this.walletsById.get(senderWalletId) : undefined;
+        const senderWallet = senderWalletId
+          ? this.walletsById.get(senderWalletId)
+          : undefined;
         const senderAssetCode = senderWallet?.assetCode ?? "XOF";
         const senderAssetScale = senderWallet?.assetScale ?? 0;
 
@@ -1529,15 +1554,24 @@ export class RhyzaTwinNode {
         let intentIncomingMinor = localIntent?.incomingAmountMinor;
 
         if (!localIntent && parsedRec.origin !== this.baseUrl) {
-          const remoteRes = await fetch(receiverUrl, { headers: { accept: "application/json" } });
+          const remoteRes = await fetch(receiverUrl, {
+            headers: { accept: "application/json" },
+          });
           if (!remoteRes.ok) {
-            writeJson(res, 404, { error: "Remote receiver incoming-payment not found" });
+            writeJson(res, 404, {
+              error: "Remote receiver incoming-payment not found",
+            });
             return;
           }
           const remoteBody = parseJsonObject(await remoteRes.text());
-          const rObj = readObjectField(remoteBody, "incomingAmount") ?? readObjectField(remoteBody, "receivedAmount");
+          const rObj =
+            readObjectField(remoteBody, "incomingAmount") ??
+            readObjectField(remoteBody, "receivedAmount");
           if (rObj) {
-            receiveAssetCode = readRequiredString(rObj, "assetCode").toUpperCase();
+            receiveAssetCode = readRequiredString(
+              rObj,
+              "assetCode",
+            ).toUpperCase();
             receiveAssetScale = readNumberField(rObj, "assetScale") ?? 0;
           }
           const incObj = readObjectField(remoteBody, "incomingAmount");
@@ -1548,12 +1582,21 @@ export class RhyzaTwinNode {
         }
 
         const firstPeer = Array.from(this.peers.values())[0];
-        const rate = await this.resolveRate(senderAssetCode, receiveAssetCode, firstPeer?.id);
+        const rate = await this.resolveRate(
+          senderAssetCode,
+          receiveAssetCode,
+          firstPeer?.id,
+        );
         const debObj = readObjectField(body, "debitAmount");
         const recObj = readObjectField(body, "receiveAmount");
-        const rawDebit = debObj ? readNumericTextOrNumber(debObj, "value") : undefined;
-        const rawReceive = recObj ? readNumericTextOrNumber(recObj, "value") : undefined;
-        const fixedDebitMinor = rawDebit !== undefined ? parseMinorUnits(rawDebit) : undefined;
+        const rawDebit = debObj
+          ? readNumericTextOrNumber(debObj, "value")
+          : undefined;
+        const rawReceive = recObj
+          ? readNumericTextOrNumber(recObj, "value")
+          : undefined;
+        const fixedDebitMinor =
+          rawDebit !== undefined ? parseMinorUnits(rawDebit) : undefined;
         const fixedReceiveMinor =
           rawReceive !== undefined
             ? parseMinorUnits(rawReceive)
@@ -1612,7 +1655,9 @@ export class RhyzaTwinNode {
         return;
       }
 
-      const opQuoteGetMatch = /^\/open-payments\/quotes\/([^/]+)$/.exec(pathname);
+      const opQuoteGetMatch = /^\/open-payments\/quotes\/([^/]+)$/.exec(
+        pathname,
+      );
       if (method === "GET" && opQuoteGetMatch?.[1]) {
         const q = this.quotes.get(decodeURIComponent(opQuoteGetMatch[1]));
         if (!q) {

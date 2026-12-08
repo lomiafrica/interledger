@@ -1,9 +1,16 @@
 const ALLOWED_HOSTS = new Set(["interledger.lomi.africa", "open.lomi.africa"]);
 
+function isString(value) {
+  return (
+    Object.prototype.toString.call(value) === "[object String]" &&
+    !(value instanceof String)
+  );
+}
+
 export default {
   async fetch(request, env) {
     const upstreamOrigin =
-      env && typeof env.UPSTREAM_ORIGIN === "string" && env.UPSTREAM_ORIGIN.trim()
+      env && isString(env.UPSTREAM_ORIGIN) && env.UPSTREAM_ORIGIN.trim()
         ? env.UPSTREAM_ORIGIN.trim()
         : "";
     if (!upstreamOrigin) {

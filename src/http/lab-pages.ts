@@ -692,4 +692,3 @@ curl -s -X POST ${opBase}/incoming-payments \\
     `,
   );
 }
-

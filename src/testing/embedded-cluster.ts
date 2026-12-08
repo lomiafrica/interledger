@@ -339,7 +339,8 @@ export async function createEmbeddedSandboxCluster(
     const outgoingToken =
       input.outgoingAuthToken?.trim() ||
       `peer_out_${randomBytes(12).toString("base64url")}`;
-    const seededLiquidityMinor = input.assetCode === "XOF" ? 25_000_000 : 5_000_000;
+    const seededLiquidityMinor =
+      input.assetCode === "XOF" ? 25_000_000 : 5_000_000;
 
     registeredPeerCount += 1;
     await lomiAdmin.ensurePeer({

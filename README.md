@@ -43,14 +43,14 @@ pnpm build
 
 ## HTTP Routes (`pnpm start`, default `:3460`)
 
-| Method | Path | Auth | Purpose |
-|---|---|---|---|
-| `GET` | `/health`, `/ready` | Public | Liveness, readiness, and environment safety flags |
-| `GET` | `/peering` | Public | Self-serve sandbox peering page with Rafiki GraphQL & Rhyza REST snippets |
-| `POST` | `/peers/register` | Public (sandbox) | Issue a sandbox `ILP-over-HTTP` peer token with test liquidity |
-| `GET` | `/:code`, `/:code/jwks.json` | Public | Root-level Open Payments wallet & Ed25519 JWKS discovery on `open.lomi.africa` (also `/op/:code`) |
-| `POST` | `/` (`/op`) | Public | Open Payments GNAP grant request endpoint |
-| `POST`, `GET` | `/incoming-payments`, `/quotes` | `GNAP` token | Open Payments resource endpoints |
-| `POST` | `/ilp` (`/op/ilp`) | `Bearer` peer token | `ILP-over-HTTP` binary OER `0x0c` STREAM packet & JSON test endpoint |
-| `GET` | `/rates?base=XOF&peerId=...` | Internal | Rhyza FX Pull endpoint |
-| `POST` | `/webhooks/rhyza` | HMAC signature | Rhyza webhook listener (`payment_intent.*`, `payment.*`, `grant.revoked`) |
+| Method        | Path                            | Auth                | Purpose                                                                                           |
+| ------------- | ------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------- |
+| `GET`         | `/health`, `/ready`             | Public              | Liveness, readiness, and environment safety flags                                                 |
+| `GET`         | `/peering`                      | Public              | Self-serve sandbox peering page with Rafiki GraphQL & Rhyza REST snippets                         |
+| `POST`        | `/peers/register`               | Public (sandbox)    | Issue a sandbox `ILP-over-HTTP` peer token with test liquidity                                    |
+| `GET`         | `/:code`, `/:code/jwks.json`    | Public              | Root-level Open Payments wallet & Ed25519 JWKS discovery on `open.lomi.africa` (also `/op/:code`) |
+| `POST`        | `/` (`/op`)                     | Public              | Open Payments GNAP grant request endpoint                                                         |
+| `POST`, `GET` | `/incoming-payments`, `/quotes` | `GNAP` token        | Open Payments resource endpoints                                                                  |
+| `POST`        | `/ilp` (`/op/ilp`)              | `Bearer` peer token | `ILP-over-HTTP` binary OER `0x0c` STREAM packet & JSON test endpoint                              |
+| `GET`         | `/rates?base=XOF&peerId=...`    | Internal            | Rhyza FX Pull endpoint                                                                            |
+| `POST`        | `/webhooks/rhyza`               | HMAC signature      | Rhyza webhook listener (`payment_intent.*`, `payment.*`, `grant.revoked`)                         |

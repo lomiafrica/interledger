@@ -32,13 +32,14 @@ function writeVarOctets(payload: Buffer): Buffer {
   const lenHex = len.toString(16);
   const paddedHex = lenHex.length % 2 === 0 ? lenHex : `0${lenHex}`;
   const lenBytes = Buffer.from(paddedHex, "hex");
-  return Buffer.concat([Buffer.from([0x80 | lenBytes.length]), lenBytes, payload]);
+  return Buffer.concat([
+    Buffer.from([0x80 | lenBytes.length]),
+    lenBytes,
+    payload,
+  ]);
 }
 
-function readVarOctets(
-  buf: Buffer,
-  offset: number,
-): { value: Buffer; nextOffset: number } {
+function readVarOctets(buf: Buffer, offset: number) {
   if (offset >= buf.length) {
     throw new Error("Unexpected EOF reading OER length prefix");
   }
@@ -51,7 +52,11 @@ function readVarOctets(
     return { value: buf.subarray(offset + 1, end), nextOffset: end };
   }
   const numLenBytes = first & 0x7f;
-  if (numLenBytes === 0 || numLenBytes > 6 || offset + 1 + numLenBytes > buf.length) {
+  if (
+    numLenBytes === 0 ||
+    numLenBytes > 6 ||
+    offset + 1 + numLenBytes > buf.length
+  ) {
     throw new Error("Invalid OER long-length prefix");
   }
   let length = 0;
@@ -225,12 +230,7 @@ export function deriveSandboxStreamCredentials(
   secretSeed: string,
   ilpPrefix: string,
   intentId: string,
-): {
-  ilpAddress: string;
-  sharedSecretBase64Url: string;
-  fulfillment: Buffer;
-  executionCondition: Buffer;
-} {
+) {
   const sharedSecret = createHmac("sha256", secretSeed)
     .update(`stream:${intentId}`)
     .digest();
@@ -270,4 +270,3 @@ export function verifyPreimageMatchesCondition(
   const digest = createHash("sha256").update(preimage).digest();
   return digest.equals(Buffer.from(condition));
 }
-
