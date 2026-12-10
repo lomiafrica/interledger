@@ -1,4 +1,4 @@
-const ALLOWED_HOSTS = new Set(["interledger.lomi.africa", "open.lomi.africa"]);
+const ALLOWED_HOSTS = new Set(["interledger.lomi.africa"]);
 
 function isString(value) {
   return (
