@@ -81,8 +81,16 @@ export function extractPathNameFromAddress(addressOrPath: string): string {
   ) {
     return trimmed.toLowerCase();
   }
-  const url = new URL(resolvePaymentPointerOrUrl(trimmed));
-  const cleaned = url.pathname.replace(/^\/+|\/+$/g, "");
+  let url: URL;
+  try {
+    url = new URL(resolvePaymentPointerOrUrl(trimmed));
+  } catch {
+    throw new Error("Wallet address must be a valid URL or payment pointer");
+  }
+  const rawCleaned = url.pathname.replace(/^\/+|\/+$/g, "");
+  const cleaned = rawCleaned.toLowerCase().startsWith("op/")
+    ? rawCleaned.slice(3)
+    : rawCleaned;
   if (!cleaned || cleaned.includes("/")) {
     throw new Error(
       `Wallet address "${addressOrPath}" must resolve to a single path segment`,

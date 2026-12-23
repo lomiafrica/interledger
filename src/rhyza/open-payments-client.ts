@@ -60,7 +60,7 @@ export class OpenPaymentsClient {
     });
     if (!response.ok) {
       throw new Error(
-        `Open Payments wallet address lookup failed (${response.status}): ${url}`,
+        `Open Payments wallet address lookup failed (${response.status})`,
       );
     }
     const body = parseJsonObject(await response.text());
@@ -85,9 +85,7 @@ export class OpenPaymentsClient {
       headers: { accept: "application/json" },
     });
     if (!response.ok) {
-      throw new Error(
-        `Open Payments JWKS lookup failed (${response.status}): ${url}`,
-      );
+      throw new Error(`Open Payments JWKS lookup failed (${response.status})`);
     }
     const body = parseJsonObject(await response.text());
     const items = readArrayField(body, "keys") ?? [];
@@ -119,7 +117,7 @@ export class OpenPaymentsClient {
     });
     if (!response.ok) {
       throw new Error(
-        `Open Payments incoming payment lookup failed (${response.status}): ${incomingPaymentUrl}`,
+        `Open Payments incoming payment lookup failed (${response.status})`,
       );
     }
     const body = parseJsonObject(await response.text());
@@ -203,10 +201,7 @@ export class OpenPaymentsClient {
       body: bodyText,
     });
     if (!response.ok) {
-      const errText = await response.text();
-      throw new Error(
-        `Signed Open Payments POST ${input.url} failed (${response.status}): ${errText}`,
-      );
+      throw new Error(`Signed Open Payments POST failed (${response.status})`);
     }
     return parseJsonObject(await response.text());
   }

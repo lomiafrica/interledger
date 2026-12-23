@@ -7,6 +7,11 @@ import {
 } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
+  PublicUrlRejectedError,
+  RemoteResourceFetchError,
+  createSafePublicFetch,
+} from "../http/safe-url.js";
+import {
   ILP_TYPE_PREPARE,
   decodeIlpPrepare,
   deriveSandboxStreamCredentials,
@@ -132,6 +137,56 @@ export interface RhyzaTwinOptions {
   idpSecret?: string;
   host?: string;
   port?: number;
+  publicFetchImpl?: typeof fetch;
+  trustedInternalOrigins?: ReadonlyArray<string>;
+}
+
+function hasGnapAccess(
+  accessList: ReadonlyArray<JsonObject>,
+  requiredType: string,
+  requiredAction: string,
+): boolean {
+  for (const item of accessList) {
+    if (readStringField(item, "type") !== requiredType) continue;
+    const rawActions = item.actions;
+    if (rawActions === undefined) return true;
+    if (
+      Array.isArray(rawActions) &&
+      rawActions.some((act) => act === requiredAction)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const MAX_TWIN_RECORDS = 2_000;
+
+function setBounded<TKey, TVal>(
+  map: Map<TKey, TVal>,
+  key: TKey,
+  val: TVal,
+  maxEntries = MAX_TWIN_RECORDS,
+): void {
+  if (!map.has(key) && map.size >= maxEntries) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) {
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, val);
+}
+
+function isClientInputValidationError(message: string): boolean {
+  return (
+    message === "Invalid JSON payload" ||
+    message === "Expected a JSON object payload" ||
+    message === "Request payload exceeds 1 MB limit" ||
+    message.startsWith('Missing or empty string field "') ||
+    message.startsWith("Wallet address ") ||
+    message.startsWith("Invalid integer minor-unit amount:") ||
+    message.startsWith("Minor unit amount ")
+  );
 }
 
 function readHeader(req: IncomingMessage, name: string): string | undefined {
@@ -140,10 +195,19 @@ function readHeader(req: IncomingMessage, name: string): string | undefined {
   return val;
 }
 
-async function readBodyBuffer(req: IncomingMessage): Promise<Buffer> {
+async function readBodyBuffer(
+  req: IncomingMessage,
+  maxBytes = 1_048_576,
+): Promise<Buffer> {
   const chunks: Buffer[] = [];
+  let total = 0;
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    total += buf.byteLength;
+    if (total > maxBytes) {
+      throw new Error("Request payload exceeds 1 MB limit");
+    }
+    chunks.push(buf);
   }
   return Buffer.concat(chunks);
 }
@@ -222,6 +286,14 @@ export class RhyzaTwinNode {
       revoked: boolean;
     }
   >();
+  private readonly gnapContinuationTokens = new Map<
+    string,
+    { grantId: string; expiresAtMs: number }
+  >();
+  private readonly continuationTokenByGrantId = new Map<string, string>();
+  private readonly trustedInternalOrigins = new Set<string>();
+  private readonly strictPublicFetch: typeof fetch;
+  private readonly siblingAwareFetch: typeof fetch;
   private readonly webhookTasks = new Set<Promise<void>>();
 
   constructor(options: RhyzaTwinOptions) {
@@ -234,10 +306,23 @@ export class RhyzaTwinNode {
     this.idpSecret = options.idpSecret ?? "idp-secret";
     this.host = options.host ?? "127.0.0.1";
     this.requestedPort = options.port ?? 0;
+    for (const origin of options.trustedInternalOrigins ?? []) {
+      this.trustedInternalOrigins.add(origin.replace(/\/+$/, ""));
+    }
+    this.strictPublicFetch = options.publicFetchImpl ?? createSafePublicFetch();
+    this.siblingAwareFetch =
+      options.publicFetchImpl ??
+      createSafePublicFetch({
+        trustedInternalOrigins: this.trustedInternalOrigins,
+      });
   }
 
   get baseUrl(): string {
     return `http://${this.host}:${this.boundPort}`;
+  }
+
+  addTrustedInternalOrigin(origin: string): void {
+    this.trustedInternalOrigins.add(origin.replace(/\/+$/, ""));
   }
 
   setWebhookTarget(url: string, secret = ""): void {
@@ -392,19 +477,20 @@ export class RhyzaTwinNode {
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<void> {
-    const method = (req.method ?? "GET").toUpperCase();
-    const url = new URL(req.url ?? "/", this.baseUrl);
-    const pathname = url.pathname.replace(/\/+$/, "") || "/";
-    const rawBuffer =
-      method === "POST" || method === "PUT"
-        ? await readBodyBuffer(req)
-        : Buffer.alloc(0);
-    const rawBody =
-      rawBuffer.length > 0 && rawBuffer[0] !== ILP_TYPE_PREPARE
-        ? rawBuffer.toString("utf8")
-        : "";
-
     try {
+      const method = (req.method ?? "GET").toUpperCase();
+      const safeReqTarget = `/${(req.url ?? "/").replace(/^\/+/, "")}`;
+      const url = new URL(safeReqTarget, this.baseUrl);
+      const pathname = url.pathname.replace(/\/+$/, "") || "/";
+      const rawBuffer =
+        method === "POST" || method === "PUT"
+          ? await readBodyBuffer(req)
+          : Buffer.alloc(0);
+      const rawBody =
+        rawBuffer.length > 0 && rawBuffer[0] !== ILP_TYPE_PREPARE
+          ? rawBuffer.toString("utf8")
+          : "";
+
       // Optional HMAC check on Admin routes when configured
       const isAdminRoute =
         pathname === "/assets" ||
@@ -763,7 +849,13 @@ export class RhyzaTwinNode {
         let intentIncomingMinor: number | undefined;
 
         if (intentUrl) {
-          const parsedIntentUrl = new URL(intentUrl);
+          let parsedIntentUrl: URL;
+          try {
+            parsedIntentUrl = new URL(intentUrl);
+          } catch {
+            writeJson(res, 400, { error: "Invalid paymentIntentUrl" });
+            return;
+          }
           const idFromPath = parsedIntentUrl.pathname.split("/").pop() ?? "";
           targetIntentId = idFromPath;
 
@@ -777,31 +869,36 @@ export class RhyzaTwinNode {
             receiveAssetScale = localIntent.assetScale;
             intentIncomingMinor = localIntent.incomingAmountMinor;
           } else {
-            const remoteRes = await fetch(intentUrl, {
-              headers: { accept: "application/json" },
-            });
-            if (!remoteRes.ok) {
-              writeJson(res, 404, {
-                error: `Remote incoming payment not reachable: ${intentUrl}`,
+            const remoteOutcome = await this.fetchRemoteIncomingPayment(
+              intentUrl,
+              true,
+            );
+            if (remoteOutcome.kind === "rejected_url") {
+              writeJson(res, 400, {
+                error:
+                  "Invalid paymentIntentUrl: must be an https:// URL on a public host",
               });
               return;
             }
-            const remoteBody = parseJsonObject(await remoteRes.text());
-            const recObj =
-              readObjectField(remoteBody, "incomingAmount") ??
-              readObjectField(remoteBody, "receivedAmount");
-            if (recObj) {
-              receiveAssetCode = readRequiredString(
-                recObj,
-                "assetCode",
-              ).toUpperCase();
-              receiveAssetScale = readNumberField(recObj, "assetScale") ?? 0;
+            if (remoteOutcome.kind === "not_found") {
+              writeJson(res, 404, {
+                error: "Remote incoming payment not found",
+              });
+              return;
             }
-            const incObj = readObjectField(remoteBody, "incomingAmount");
-            if (incObj) {
-              const rawVal = readNumericTextOrNumber(incObj, "value");
-              if (rawVal !== undefined)
-                intentIncomingMinor = parseMinorUnits(rawVal);
+            if (remoteOutcome.kind === "unavailable") {
+              writeJson(res, 502, {
+                error:
+                  "Unable to retrieve valid remote Open Payments incoming payment",
+              });
+              return;
+            }
+            if (remoteOutcome.assetCode) {
+              receiveAssetCode = remoteOutcome.assetCode;
+              receiveAssetScale = remoteOutcome.assetScale ?? 0;
+            }
+            if (remoteOutcome.incomingAmountMinor !== undefined) {
+              intentIncomingMinor = remoteOutcome.incomingAmountMinor;
             }
           }
         } else if (directIntentId) {
@@ -816,11 +913,19 @@ export class RhyzaTwinNode {
         }
 
         const firstPeer = Array.from(this.peers.values())[0];
-        const rate = await this.resolveRate(
-          senderWallet.assetCode,
-          receiveAssetCode,
-          firstPeer?.id,
-        );
+        let rate: number;
+        try {
+          rate = await this.resolveRate(
+            senderWallet.assetCode,
+            receiveAssetCode,
+            firstPeer?.id,
+          );
+        } catch {
+          writeJson(res, 400, {
+            error: "Unsupported quote currency pair",
+          });
+          return;
+        }
 
         const rawDebit = readNumericTextOrNumber(body, "debitAmount");
         const rawReceive = readNumericTextOrNumber(body, "receiveAmount");
@@ -1360,13 +1465,11 @@ export class RhyzaTwinNode {
         if (needsInteraction) {
           this.seedInteractiveGrant(grantId, accessList);
           const contToken = `gnap_cont_${randomBytes(16).toString("base64url")}`;
-          this.gnapTokens.set(contToken, {
-            id: randomUUID(),
+          setBounded(this.gnapContinuationTokens, contToken, {
             grantId,
-            access: accessList,
             expiresAtMs: Date.now() + 900_000,
-            revoked: false,
           });
+          setBounded(this.continuationTokenByGrantId, grantId, contToken);
           writeJson(res, 200, {
             interact: {
               redirect: `${this.baseUrl}/idp/consent?interactId=${grantId}`,
@@ -1387,10 +1490,10 @@ export class RhyzaTwinNode {
           access: accessList,
           createdAt: new Date().toISOString(),
         };
-        this.grants.set(grantId, grant);
+        setBounded(this.grants, grantId, grant);
         const tokenValue = `gnap_lomi_${randomBytes(18).toString("base64url")}`;
         const tokenId = randomUUID();
-        this.gnapTokens.set(tokenValue, {
+        setBounded(this.gnapTokens, tokenValue, {
           id: tokenId,
           grantId,
           access: accessList,
@@ -1411,6 +1514,22 @@ export class RhyzaTwinNode {
       const gnapContinueMatch = /^\/gnap\/continue\/([^/]+)$/.exec(pathname);
       if (method === "POST" && gnapContinueMatch?.[1]) {
         const grantId = decodeURIComponent(gnapContinueMatch[1]);
+        const expectedCont = this.continuationTokenByGrantId.get(grantId);
+        const authHeader = readHeader(req, "authorization") ?? "";
+        const providedCont = authHeader.replace(/^GNAP\s+/i, "").trim();
+        const contRec = expectedCont
+          ? this.gnapContinuationTokens.get(providedCont)
+          : undefined;
+        if (
+          !expectedCont ||
+          providedCont !== expectedCont ||
+          !contRec ||
+          contRec.grantId !== grantId ||
+          contRec.expiresAtMs <= Date.now()
+        ) {
+          writeJson(res, 401, { error: "invalid_continuation_token" });
+          return;
+        }
         const grant = this.grants.get(grantId);
         if (!grant) {
           writeJson(res, 404, { error: "unknown_request" });
@@ -1420,9 +1539,11 @@ export class RhyzaTwinNode {
           writeJson(res, 400, { error: "request_denied", state: grant.state });
           return;
         }
+        this.continuationTokenByGrantId.delete(grantId);
+        this.gnapContinuationTokens.delete(providedCont);
         const tokenValue = `gnap_lomi_${randomBytes(18).toString("base64url")}`;
         const tokenId = randomUUID();
-        this.gnapTokens.set(tokenValue, {
+        setBounded(this.gnapTokens, tokenValue, {
           id: tokenId,
           grantId,
           access: grant.access,
@@ -1452,6 +1573,13 @@ export class RhyzaTwinNode {
           writeJson(res, 401, {
             error: "invalid_token",
             message: "Valid GNAP access token required",
+          });
+          return;
+        }
+        if (!hasGnapAccess(tokRec.access, "incoming-payment", "create")) {
+          writeJson(res, 403, {
+            error: "insufficient_rights",
+            message: "Access token does not grant incoming-payment create",
           });
           return;
         }
@@ -1485,7 +1613,7 @@ export class RhyzaTwinNode {
           metadata: readObjectField(body, "metadata"),
           createdAt: new Date().toISOString(),
         };
-        this.intents.set(id, intent);
+        setBounded(this.intents, id, intent);
         const derived = deriveSandboxStreamCredentials(
           this.idpSecret,
           this.ilpAddress,
@@ -1535,6 +1663,13 @@ export class RhyzaTwinNode {
           });
           return;
         }
+        if (!hasGnapAccess(tokRec.access, "quote", "create")) {
+          writeJson(res, 403, {
+            error: "insufficient_rights",
+            message: "Access token does not grant quote create",
+          });
+          return;
+        }
         const body = parseJsonObject(rawBody);
         const walletAddressInput = readRequiredString(body, "walletAddress");
         const receiverUrl = readRequiredString(body, "receiver");
@@ -1546,47 +1681,86 @@ export class RhyzaTwinNode {
         const senderAssetCode = senderWallet?.assetCode ?? "XOF";
         const senderAssetScale = senderWallet?.assetScale ?? 0;
 
-        const parsedRec = new URL(receiverUrl);
-        const recId = parsedRec.pathname.split("/").pop() ?? "";
-        const localIntent = this.intents.get(recId);
-        let receiveAssetCode = localIntent?.assetCode ?? "XOF";
-        let receiveAssetScale = localIntent?.assetScale ?? 0;
-        let intentIncomingMinor = localIntent?.incomingAmountMinor;
-
-        if (!localIntent && parsedRec.origin !== this.baseUrl) {
-          const remoteRes = await fetch(receiverUrl, {
-            headers: { accept: "application/json" },
+        let parsedRec: URL;
+        try {
+          parsedRec = new URL(receiverUrl);
+        } catch {
+          writeJson(res, 400, {
+            error:
+              "Invalid receiver URL: must be an https:// URL on a public host",
           });
-          if (!remoteRes.ok) {
+          return;
+        }
+
+        let recId = "";
+        let receiveAssetCode = "XOF";
+        let receiveAssetScale = 0;
+        let intentIncomingMinor: number | undefined;
+
+        if (parsedRec.origin === this.baseUrl) {
+          const localMatch = /^\/incoming-payments\/([^/]+)$/.exec(
+            parsedRec.pathname.replace(/\/+$/, ""),
+          );
+          recId = localMatch?.[1] ? decodeURIComponent(localMatch[1]) : "";
+          const localIntent = recId ? this.intents.get(recId) : undefined;
+          if (!localIntent) {
+            writeJson(res, 404, {
+              error: "Incoming payment not found",
+            });
+            return;
+          }
+          receiveAssetCode = localIntent.assetCode;
+          receiveAssetScale = localIntent.assetScale;
+          intentIncomingMinor = localIntent.incomingAmountMinor;
+        } else {
+          recId = parsedRec.pathname.split("/").pop() ?? "";
+          const remoteOutcome = await this.fetchRemoteIncomingPayment(
+            receiverUrl,
+            false,
+          );
+          if (remoteOutcome.kind === "rejected_url") {
+            writeJson(res, 400, {
+              error:
+                "Invalid receiver URL: must be an https:// URL on a public host",
+            });
+            return;
+          }
+          if (remoteOutcome.kind === "not_found") {
             writeJson(res, 404, {
               error: "Remote receiver incoming-payment not found",
             });
             return;
           }
-          const remoteBody = parseJsonObject(await remoteRes.text());
-          const rObj =
-            readObjectField(remoteBody, "incomingAmount") ??
-            readObjectField(remoteBody, "receivedAmount");
-          if (rObj) {
-            receiveAssetCode = readRequiredString(
-              rObj,
-              "assetCode",
-            ).toUpperCase();
-            receiveAssetScale = readNumberField(rObj, "assetScale") ?? 0;
+          if (remoteOutcome.kind === "unavailable") {
+            writeJson(res, 502, {
+              error:
+                "Unable to retrieve valid remote Open Payments incoming payment",
+            });
+            return;
           }
-          const incObj = readObjectField(remoteBody, "incomingAmount");
-          if (incObj) {
-            const v = readNumericTextOrNumber(incObj, "value");
-            if (v !== undefined) intentIncomingMinor = parseMinorUnits(v);
+          if (remoteOutcome.assetCode) {
+            receiveAssetCode = remoteOutcome.assetCode;
+            receiveAssetScale = remoteOutcome.assetScale ?? 0;
+          }
+          if (remoteOutcome.incomingAmountMinor !== undefined) {
+            intentIncomingMinor = remoteOutcome.incomingAmountMinor;
           }
         }
 
         const firstPeer = Array.from(this.peers.values())[0];
-        const rate = await this.resolveRate(
-          senderAssetCode,
-          receiveAssetCode,
-          firstPeer?.id,
-        );
+        let rate: number;
+        try {
+          rate = await this.resolveRate(
+            senderAssetCode,
+            receiveAssetCode,
+            firstPeer?.id,
+          );
+        } catch {
+          writeJson(res, 400, {
+            error: "Unsupported quote currency pair",
+          });
+          return;
+        }
         const debObj = readObjectField(body, "debitAmount");
         const recObj = readObjectField(body, "receiveAmount");
         const rawDebit = debObj
@@ -1634,7 +1808,7 @@ export class RhyzaTwinNode {
           createdAt: now.toISOString(),
           expiresAt: new Date(now.getTime() + 300_000).toISOString(),
         };
-        this.quotes.set(quoteId, quote);
+        setBounded(this.quotes, quoteId, quote);
         writeJson(res, 201, {
           id: `${this.baseUrl}/quotes/${quote.id}`,
           walletAddress: walletAddressInput,
@@ -1659,6 +1833,23 @@ export class RhyzaTwinNode {
         pathname,
       );
       if (method === "GET" && opQuoteGetMatch?.[1]) {
+        const authHeader = readHeader(req, "authorization") ?? "";
+        const gnapTok = authHeader.replace(/^GNAP\s+/i, "").trim();
+        const tokRec = this.gnapTokens.get(gnapTok);
+        if (!tokRec || tokRec.revoked || tokRec.expiresAtMs <= Date.now()) {
+          writeJson(res, 401, {
+            error: "invalid_token",
+            message: "Valid GNAP access token required",
+          });
+          return;
+        }
+        if (!hasGnapAccess(tokRec.access, "quote", "read")) {
+          writeJson(res, 403, {
+            error: "insufficient_rights",
+            message: "Access token does not grant quote read",
+          });
+          return;
+        }
         const q = this.quotes.get(decodeURIComponent(opQuoteGetMatch[1]));
         if (!q) {
           writeJson(res, 404, { error: "Quote not found" });
@@ -1774,9 +1965,100 @@ export class RhyzaTwinNode {
         error: `RhyzaTwin route not found: ${method} ${pathname}`,
       });
     } catch (err) {
-      writeJson(res, 500, {
-        error: err instanceof Error ? err.message : String(err),
+      if (err instanceof PublicUrlRejectedError) {
+        writeJson(res, 400, {
+          error: "URL must use https:// and resolve to a public host",
+        });
+        return;
+      }
+      if (err instanceof RemoteResourceFetchError) {
+        writeJson(res, 502, {
+          error: "Unable to retrieve remote Open Payments resource",
+        });
+        return;
+      }
+      const msg = err instanceof Error ? err.message : "";
+      if (isClientInputValidationError(msg)) {
+        writeJson(res, 400, { error: msg });
+        return;
+      }
+      writeJson(res, 500, { error: "Internal sandbox server error" });
+    }
+  }
+
+  private async fetchRemoteIncomingPayment(
+    url: string,
+    allowTrustedSiblings: boolean,
+  ): Promise<
+    | { kind: "rejected_url" }
+    | { kind: "not_found" }
+    | { kind: "unavailable" }
+    | {
+        kind: "ok";
+        assetCode?: string;
+        assetScale?: number;
+        incomingAmountMinor?: number;
+      }
+  > {
+    const fetcher = allowTrustedSiblings
+      ? this.siblingAwareFetch
+      : this.strictPublicFetch;
+
+    let remoteRes: Response;
+    try {
+      remoteRes = await fetcher(url, {
+        method: "GET",
+        headers: { accept: "application/json" },
+        redirect: "error",
       });
+    } catch (err) {
+      if (err instanceof PublicUrlRejectedError) {
+        return { kind: "rejected_url" };
+      }
+      return { kind: "unavailable" };
+    }
+
+    if (remoteRes.status === 404) {
+      return { kind: "not_found" };
+    }
+    if (!remoteRes.ok) {
+      return { kind: "unavailable" };
+    }
+
+    try {
+      const remoteBody = parseJsonObject(await remoteRes.text());
+      const rObj =
+        readObjectField(remoteBody, "incomingAmount") ??
+        readObjectField(remoteBody, "receivedAmount");
+      if (!rObj) {
+        return { kind: "unavailable" };
+      }
+      const rawCode = readRequiredString(rObj, "assetCode")
+        .trim()
+        .toUpperCase();
+      if (!/^[A-Z]{3,6}$/.test(rawCode)) {
+        return { kind: "unavailable" };
+      }
+      const rawScale = readNumberField(rObj, "assetScale") ?? 0;
+      if (!Number.isInteger(rawScale) || rawScale < 0 || rawScale > 18) {
+        return { kind: "unavailable" };
+      }
+      let incomingAmountMinor: number | undefined;
+      const incObj = readObjectField(remoteBody, "incomingAmount");
+      if (incObj) {
+        const v = readNumericTextOrNumber(incObj, "value");
+        if (v !== undefined) {
+          incomingAmountMinor = parseMinorUnits(v);
+        }
+      }
+      return {
+        kind: "ok",
+        assetCode: rawCode,
+        assetScale: rawScale,
+        incomingAmountMinor,
+      };
+    } catch {
+      return { kind: "unavailable" };
     }
   }
 
@@ -1847,14 +2129,18 @@ export class RhyzaTwinNode {
     }
 
     try {
-      const response = await fetch(activePeer.http.outgoing.endpoint, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${activePeer.http.outgoing.authToken}`,
+      const response = await this.siblingAwareFetch(
+        activePeer.http.outgoing.endpoint,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${activePeer.http.outgoing.authToken}`,
+          },
+          body: JSON.stringify(packetBody),
+          redirect: "error",
         },
-        body: JSON.stringify(packetBody),
-      });
+      );
 
       if (!response.ok) {
         this.failPayment(payment, `remote_ilp_rejected_${response.status}`);
@@ -1865,11 +2151,8 @@ export class RhyzaTwinNode {
       payment.sentAmountMinor = payment.debitAmountMinor;
       payment.state = "COMPLETED";
       this.emitPaymentCompletedWebhook(payment);
-    } catch (err) {
-      this.failPayment(
-        payment,
-        err instanceof Error ? err.message : "ilp_network_error",
-      );
+    } catch {
+      this.failPayment(payment, "ilp_network_error");
     }
   }
 
