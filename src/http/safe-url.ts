@@ -65,33 +65,19 @@ function parseStrictIpv4Uint32(ip: string): number | null {
 }
 
 function isPublicIpv4Uint32(v4: number): boolean {
-  // 0.0.0.0/8 ("this" network)
   if ((v4 & 0xff000000) >>> 0 === 0x00000000) return false;
-  // 10.0.0.0/8 (RFC 1918)
   if ((v4 & 0xff000000) >>> 0 === 0x0a000000) return false;
-  // 100.64.0.0/10 (RFC 6598 CGNAT / cloud & container mesh / Alibaba IMDS)
   if ((v4 & 0xffc00000) >>> 0 === 0x64400000) return false;
-  // 127.0.0.0/8 (Loopback)
   if ((v4 & 0xff000000) >>> 0 === 0x7f000000) return false;
-  // 169.254.0.0/16 (Link-local / cloud IMDS)
   if ((v4 & 0xffff0000) >>> 0 === 0xa9fe0000) return false;
-  // 172.16.0.0/12 (RFC 1918)
   if ((v4 & 0xfff00000) >>> 0 === 0xac100000) return false;
-  // 192.0.0.0/24 (IETF Protocol Assignments)
   if ((v4 & 0xffffff00) >>> 0 === 0xc0000000) return false;
-  // 192.0.2.0/24 (TEST-NET-1)
   if ((v4 & 0xffffff00) >>> 0 === 0xc0000200) return false;
-  // 192.88.99.0/24 (Deprecated 6to4 relay anycast)
   if ((v4 & 0xffffff00) >>> 0 === 0xc0586300) return false;
-  // 192.168.0.0/16 (RFC 1918)
   if ((v4 & 0xffff0000) >>> 0 === 0xc0a80000) return false;
-  // 198.18.0.0/15 (Benchmarking)
   if ((v4 & 0xfffe0000) >>> 0 === 0xc6120000) return false;
-  // 198.51.100.0/24 (TEST-NET-2)
   if ((v4 & 0xffffff00) >>> 0 === 0xc6336400) return false;
-  // 203.0.113.0/24 (TEST-NET-3)
   if ((v4 & 0xffffff00) >>> 0 === 0xcb007100) return false;
-  // 224.0.0.0/4 (Multicast) and 240.0.0.0/4 (Reserved + Broadcast)
   if ((v4 & 0xe0000000) >>> 0 === 0xe0000000) return false;
 
   return true;
@@ -160,7 +146,6 @@ export function isPublicIpAddress(rawIp: string): boolean {
     if (!g) return false;
     const [g0 = 0, g1 = 0, g2 = 0, g3 = 0, g4 = 0, g5 = 0, g6 = 0, g7 = 0] = g;
 
-    // IPv4-mapped IPv6 ::ffff:0:0/96 -> validate embedded IPv4
     if (
       g0 === 0 &&
       g1 === 0 &&
@@ -173,16 +158,10 @@ export function isPublicIpAddress(rawIp: string): boolean {
       return isPublicIpv4Uint32(embeddedV4);
     }
 
-    // Require Global Unicast 2000::/3 (rejects ::/128, ::1/128, 64:ff9b::/96, fc00::/7 ULA, fe80::/10 link-local, ff00::/8 multicast)
     if ((g0 & 0xe000) !== 0x2000) return false;
-
-    // Reject IETF special-purpose 2001:0000::/23 (Teredo 2001::/32, Benchmarking 2001:2::/48, ORCHID)
     if (g0 === 0x2001 && g1 < 0x0200) return false;
-    // Reject Documentation 2001:db8::/32
     if (g0 === 0x2001 && g1 === 0x0db8) return false;
-    // Reject 6to4 2002::/16 (embeds arbitrary IPv4 addresses)
     if (g0 === 0x2002) return false;
-    // Reject Documentation 3fff::/20 (RFC 9637)
     if (g0 === 0x3fff && (g1 & 0xf000) === 0x0000) return false;
 
     return true;
@@ -292,6 +271,7 @@ export function createSafePublicFetch(
     input: string | URL | Request,
     init?: RequestInit,
   ): Promise<Response> => {
+    const isRequestObj = input instanceof Request;
     const urlStr =
       typeof input === "string"
         ? input
@@ -307,7 +287,11 @@ export function createSafePublicFetch(
     }
 
     if (trustedOrigins?.has(candidateOrigin)) {
-      return fetch(input, { ...init, redirect: "error" });
+      return fetch(input, {
+        ...init,
+        redirect: "error",
+        signal: init?.signal ?? AbortSignal.timeout(timeoutMs),
+      });
     }
 
     const parsed = assertPublicHttpsUrl(urlStr);
@@ -358,8 +342,18 @@ export function createSafePublicFetch(
       pinnedFamily = primary.family;
     }
 
-    const method = (init?.method ?? "GET").toUpperCase();
-    const reqHeaders = normalizeHeaders(init?.headers);
+    const method = (
+      init?.method ?? (isRequestObj ? input.method : "GET")
+    ).toUpperCase();
+    const baseHeaders = isRequestObj
+      ? normalizeHeaders(input.headers)
+      : ({} as Record<string, string>);
+    const reqHeaders: Record<string, string> = {
+      ...baseHeaders,
+      ...normalizeHeaders(init?.headers),
+      host: parsed.host,
+    };
+
     let bodyBuf: Buffer | undefined;
     if (typeof init?.body === "string") {
       bodyBuf = Buffer.from(init.body, "utf8");
@@ -375,10 +369,28 @@ export function createSafePublicFetch(
 
     return new Promise<Response>((resolve, reject) => {
       let settled = false;
+      let reqHandle: ReturnType<typeof httpsRequest> | null = null;
+
+      const overallTimer = setTimeout(() => {
+        reqHandle?.destroy();
+        if (!settled) {
+          settled = true;
+          reject(new RemoteResourceFetchError("Remote request timed out"));
+        }
+      }, timeoutMs);
+
       const fail = (err: Error): void => {
         if (settled) return;
         settled = true;
+        clearTimeout(overallTimer);
         reject(err);
+      };
+
+      const succeed = (resp: Response): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(overallTimer);
+        resolve(resp);
       };
 
       const req = httpsRequest(
@@ -405,9 +417,13 @@ export function createSafePublicFetch(
           },
         },
         (res) => {
+          res.on("error", () => {
+            fail(new RemoteResourceFetchError());
+          });
+
           const status = res.statusCode ?? 502;
           if (status >= 300 && status < 400) {
-            res.resume();
+            req.destroy();
             fail(
               new RemoteResourceFetchError(
                 "Redirects are refused for remote Open Payments URLs",
@@ -434,12 +450,7 @@ export function createSafePublicFetch(
             }
             chunks.push(buf);
           });
-          res.on("error", () => {
-            fail(new RemoteResourceFetchError());
-          });
           res.on("end", () => {
-            if (settled) return;
-            settled = true;
             const outHeaders = new Headers();
             for (const [k, v] of Object.entries(res.headers)) {
               if (Array.isArray(v)) {
@@ -448,7 +459,7 @@ export function createSafePublicFetch(
                 outHeaders.set(k, v);
               }
             }
-            resolve(
+            succeed(
               new Response(Buffer.concat(chunks), {
                 status,
                 headers: outHeaders,
@@ -457,6 +468,7 @@ export function createSafePublicFetch(
           });
         },
       );
+      reqHandle = req;
 
       req.on("socket", (socket) => {
         socket.on("connect", () => {

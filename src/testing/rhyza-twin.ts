@@ -160,12 +160,31 @@ function hasGnapAccess(
   return false;
 }
 
+const MAX_TWIN_RECORDS = 2_000;
+
+function setBounded<TKey, TVal>(
+  map: Map<TKey, TVal>,
+  key: TKey,
+  val: TVal,
+  maxEntries = MAX_TWIN_RECORDS,
+): void {
+  if (!map.has(key) && map.size >= maxEntries) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) {
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, val);
+}
+
 function isClientInputValidationError(message: string): boolean {
   return (
     message === "Invalid JSON payload" ||
     message === "Expected a JSON object payload" ||
+    message === "Request payload exceeds 1 MB limit" ||
     message.startsWith('Missing or empty string field "') ||
     message.startsWith("Wallet address ") ||
+    message.startsWith("Invalid integer minor-unit amount:") ||
     message.startsWith("Minor unit amount ")
   );
 }
@@ -176,10 +195,19 @@ function readHeader(req: IncomingMessage, name: string): string | undefined {
   return val;
 }
 
-async function readBodyBuffer(req: IncomingMessage): Promise<Buffer> {
+async function readBodyBuffer(
+  req: IncomingMessage,
+  maxBytes = 1_048_576,
+): Promise<Buffer> {
   const chunks: Buffer[] = [];
+  let total = 0;
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    total += buf.byteLength;
+    if (total > maxBytes) {
+      throw new Error("Request payload exceeds 1 MB limit");
+    }
+    chunks.push(buf);
   }
   return Buffer.concat(chunks);
 }
@@ -449,19 +477,20 @@ export class RhyzaTwinNode {
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<void> {
-    const method = (req.method ?? "GET").toUpperCase();
-    const url = new URL(req.url ?? "/", this.baseUrl);
-    const pathname = url.pathname.replace(/\/+$/, "") || "/";
-    const rawBuffer =
-      method === "POST" || method === "PUT"
-        ? await readBodyBuffer(req)
-        : Buffer.alloc(0);
-    const rawBody =
-      rawBuffer.length > 0 && rawBuffer[0] !== ILP_TYPE_PREPARE
-        ? rawBuffer.toString("utf8")
-        : "";
-
     try {
+      const method = (req.method ?? "GET").toUpperCase();
+      const safeReqTarget = `/${(req.url ?? "/").replace(/^\/+/, "")}`;
+      const url = new URL(safeReqTarget, this.baseUrl);
+      const pathname = url.pathname.replace(/\/+$/, "") || "/";
+      const rawBuffer =
+        method === "POST" || method === "PUT"
+          ? await readBodyBuffer(req)
+          : Buffer.alloc(0);
+      const rawBody =
+        rawBuffer.length > 0 && rawBuffer[0] !== ILP_TYPE_PREPARE
+          ? rawBuffer.toString("utf8")
+          : "";
+
       // Optional HMAC check on Admin routes when configured
       const isAdminRoute =
         pathname === "/assets" ||
@@ -884,11 +913,19 @@ export class RhyzaTwinNode {
         }
 
         const firstPeer = Array.from(this.peers.values())[0];
-        const rate = await this.resolveRate(
-          senderWallet.assetCode,
-          receiveAssetCode,
-          firstPeer?.id,
-        );
+        let rate: number;
+        try {
+          rate = await this.resolveRate(
+            senderWallet.assetCode,
+            receiveAssetCode,
+            firstPeer?.id,
+          );
+        } catch {
+          writeJson(res, 400, {
+            error: "Unsupported quote currency pair",
+          });
+          return;
+        }
 
         const rawDebit = readNumericTextOrNumber(body, "debitAmount");
         const rawReceive = readNumericTextOrNumber(body, "receiveAmount");
@@ -1428,11 +1465,11 @@ export class RhyzaTwinNode {
         if (needsInteraction) {
           this.seedInteractiveGrant(grantId, accessList);
           const contToken = `gnap_cont_${randomBytes(16).toString("base64url")}`;
-          this.gnapContinuationTokens.set(contToken, {
+          setBounded(this.gnapContinuationTokens, contToken, {
             grantId,
             expiresAtMs: Date.now() + 900_000,
           });
-          this.continuationTokenByGrantId.set(grantId, contToken);
+          setBounded(this.continuationTokenByGrantId, grantId, contToken);
           writeJson(res, 200, {
             interact: {
               redirect: `${this.baseUrl}/idp/consent?interactId=${grantId}`,
@@ -1453,10 +1490,10 @@ export class RhyzaTwinNode {
           access: accessList,
           createdAt: new Date().toISOString(),
         };
-        this.grants.set(grantId, grant);
+        setBounded(this.grants, grantId, grant);
         const tokenValue = `gnap_lomi_${randomBytes(18).toString("base64url")}`;
         const tokenId = randomUUID();
-        this.gnapTokens.set(tokenValue, {
+        setBounded(this.gnapTokens, tokenValue, {
           id: tokenId,
           grantId,
           access: accessList,
@@ -1478,19 +1515,20 @@ export class RhyzaTwinNode {
       if (method === "POST" && gnapContinueMatch?.[1]) {
         const grantId = decodeURIComponent(gnapContinueMatch[1]);
         const expectedCont = this.continuationTokenByGrantId.get(grantId);
-        if (expectedCont !== undefined) {
-          const authHeader = readHeader(req, "authorization") ?? "";
-          const providedCont = authHeader.replace(/^GNAP\s+/i, "").trim();
-          const contRec = this.gnapContinuationTokens.get(providedCont);
-          if (
-            providedCont !== expectedCont ||
-            !contRec ||
-            contRec.grantId !== grantId ||
-            contRec.expiresAtMs <= Date.now()
-          ) {
-            writeJson(res, 401, { error: "invalid_continuation_token" });
-            return;
-          }
+        const authHeader = readHeader(req, "authorization") ?? "";
+        const providedCont = authHeader.replace(/^GNAP\s+/i, "").trim();
+        const contRec = expectedCont
+          ? this.gnapContinuationTokens.get(providedCont)
+          : undefined;
+        if (
+          !expectedCont ||
+          providedCont !== expectedCont ||
+          !contRec ||
+          contRec.grantId !== grantId ||
+          contRec.expiresAtMs <= Date.now()
+        ) {
+          writeJson(res, 401, { error: "invalid_continuation_token" });
+          return;
         }
         const grant = this.grants.get(grantId);
         if (!grant) {
@@ -1501,9 +1539,11 @@ export class RhyzaTwinNode {
           writeJson(res, 400, { error: "request_denied", state: grant.state });
           return;
         }
+        this.continuationTokenByGrantId.delete(grantId);
+        this.gnapContinuationTokens.delete(providedCont);
         const tokenValue = `gnap_lomi_${randomBytes(18).toString("base64url")}`;
         const tokenId = randomUUID();
-        this.gnapTokens.set(tokenValue, {
+        setBounded(this.gnapTokens, tokenValue, {
           id: tokenId,
           grantId,
           access: grant.access,
@@ -1573,7 +1613,7 @@ export class RhyzaTwinNode {
           metadata: readObjectField(body, "metadata"),
           createdAt: new Date().toISOString(),
         };
-        this.intents.set(id, intent);
+        setBounded(this.intents, id, intent);
         const derived = deriveSandboxStreamCredentials(
           this.idpSecret,
           this.ilpAddress,
@@ -1768,7 +1808,7 @@ export class RhyzaTwinNode {
           createdAt: now.toISOString(),
           expiresAt: new Date(now.getTime() + 300_000).toISOString(),
         };
-        this.quotes.set(quoteId, quote);
+        setBounded(this.quotes, quoteId, quote);
         writeJson(res, 201, {
           id: `${this.baseUrl}/quotes/${quote.id}`,
           walletAddress: walletAddressInput,
@@ -1793,6 +1833,23 @@ export class RhyzaTwinNode {
         pathname,
       );
       if (method === "GET" && opQuoteGetMatch?.[1]) {
+        const authHeader = readHeader(req, "authorization") ?? "";
+        const gnapTok = authHeader.replace(/^GNAP\s+/i, "").trim();
+        const tokRec = this.gnapTokens.get(gnapTok);
+        if (!tokRec || tokRec.revoked || tokRec.expiresAtMs <= Date.now()) {
+          writeJson(res, 401, {
+            error: "invalid_token",
+            message: "Valid GNAP access token required",
+          });
+          return;
+        }
+        if (!hasGnapAccess(tokRec.access, "quote", "read")) {
+          writeJson(res, 403, {
+            error: "insufficient_rights",
+            message: "Access token does not grant quote read",
+          });
+          return;
+        }
         const q = this.quotes.get(decodeURIComponent(opQuoteGetMatch[1]));
         if (!q) {
           writeJson(res, 404, { error: "Quote not found" });
@@ -1973,21 +2030,18 @@ export class RhyzaTwinNode {
       const rObj =
         readObjectField(remoteBody, "incomingAmount") ??
         readObjectField(remoteBody, "receivedAmount");
-      let assetCode: string | undefined;
-      let assetScale: number | undefined;
-      if (rObj) {
-        const rawCode = readRequiredString(rObj, "assetCode")
-          .trim()
-          .toUpperCase();
-        if (!/^[A-Z]{3,6}$/.test(rawCode)) {
-          return { kind: "unavailable" };
-        }
-        const rawScale = readNumberField(rObj, "assetScale") ?? 0;
-        if (!Number.isInteger(rawScale) || rawScale < 0 || rawScale > 18) {
-          return { kind: "unavailable" };
-        }
-        assetCode = rawCode;
-        assetScale = rawScale;
+      if (!rObj) {
+        return { kind: "unavailable" };
+      }
+      const rawCode = readRequiredString(rObj, "assetCode")
+        .trim()
+        .toUpperCase();
+      if (!/^[A-Z]{3,6}$/.test(rawCode)) {
+        return { kind: "unavailable" };
+      }
+      const rawScale = readNumberField(rObj, "assetScale") ?? 0;
+      if (!Number.isInteger(rawScale) || rawScale < 0 || rawScale > 18) {
+        return { kind: "unavailable" };
       }
       let incomingAmountMinor: number | undefined;
       const incObj = readObjectField(remoteBody, "incomingAmount");
@@ -1997,7 +2051,12 @@ export class RhyzaTwinNode {
           incomingAmountMinor = parseMinorUnits(v);
         }
       }
-      return { kind: "ok", assetCode, assetScale, incomingAmountMinor };
+      return {
+        kind: "ok",
+        assetCode: rawCode,
+        assetScale: rawScale,
+        incomingAmountMinor,
+      };
     } catch {
       return { kind: "unavailable" };
     }

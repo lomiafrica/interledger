@@ -209,54 +209,72 @@ function parseEnvMode(
   return fallback;
 }
 
+function sanitizeHostHeader(raw: string | undefined): string {
+  const candidate = raw?.split(",")[0]?.trim() ?? "";
+  if (!candidate || candidate.length > 255) return "localhost";
+  try {
+    const parsed = new URL(`http://${candidate}`);
+    if (
+      parsed.username.length > 0 ||
+      parsed.password.length > 0 ||
+      parsed.pathname !== "/" ||
+      parsed.search.length > 0 ||
+      parsed.hash.length > 0
+    ) {
+      return "localhost";
+    }
+    return parsed.host;
+  } catch {
+    return "localhost";
+  }
+}
+
 export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
   const sendIdempotency = new Map<string, IdempotencyEntry>();
   const opDiscovery = new OpenPaymentsClient();
   const upstreamOpBase = (
     deps.openPaymentsUpstreamBaseUrl ?? deps.config.rhyzaOpenPaymentsUrl
   ).replace(/\/+$/, "");
+  const upstreamOrigin = new URL(upstreamOpBase).origin;
 
   return createServer(async (req, res) => {
-    const method = (req.method ?? "GET").toUpperCase();
-    const forwardedHost =
-      readHeader(req, "x-lomi-public-host") ??
-      readHeader(req, "x-forwarded-host");
-    const rawProto =
-      readHeader(req, "x-forwarded-proto")
-        ?.split(",")[0]
-        ?.trim()
-        .toLowerCase() ?? "http";
-    const forwardedProto = rawProto === "https" ? "https" : "http";
-    const candidateHost =
-      forwardedHost?.split(",")[0]?.trim() || req.headers.host || "localhost";
-    const hostHeader = /^[a-z0-9[\].:-]{1,255}$/i.test(candidateHost)
-      ? candidateHost
-      : "localhost";
-    const parsedUrl = new URL(
-      req.url ?? "/",
-      `${forwardedProto}://${hostHeader}`,
-    );
-    const pathname = parsedUrl.pathname.replace(/\/+$/, "") || "/";
-    const isOpenHost = hostHeader.toLowerCase().startsWith("open.");
-    const publicOrigin = isOpenHost
-      ? `${forwardedProto}://${hostHeader}`
-      : deps.config.publicBaseUrl || `${forwardedProto}://${hostHeader}`;
-    const publicOpBase = isOpenHost ? publicOrigin : `${publicOrigin}/op`;
-    const wantsHtml = prefersHtmlHeader(
-      readHeader(req, "accept"),
-      parsedUrl.searchParams.get("format"),
-    );
-
-    const rewriteUpstreamUrls = (obj: JsonObject): JsonObject => {
-      const serialized = JSON.stringify(obj)
-        .split(`${upstreamOpBase}/gnap`)
-        .join(publicOpBase)
-        .split(upstreamOpBase)
-        .join(publicOpBase);
-      return parseJsonObject(serialized);
-    };
-
     try {
+      const method = (req.method ?? "GET").toUpperCase();
+      const forwardedHost =
+        readHeader(req, "x-lomi-public-host") ??
+        readHeader(req, "x-forwarded-host");
+      const rawProto =
+        readHeader(req, "x-forwarded-proto")
+          ?.split(",")[0]
+          ?.trim()
+          .toLowerCase() ?? "http";
+      const forwardedProto = rawProto === "https" ? "https" : "http";
+      const hostHeader = sanitizeHostHeader(forwardedHost ?? req.headers.host);
+      const safeReqTarget = `/${(req.url ?? "/").replace(/^\/+/, "")}`;
+      const parsedUrl = new URL(
+        safeReqTarget,
+        `${forwardedProto}://${hostHeader}`,
+      );
+      const pathname = parsedUrl.pathname.replace(/\/+$/, "") || "/";
+      const isOpenHost = hostHeader.toLowerCase().startsWith("open.");
+      const publicOrigin = isOpenHost
+        ? `${forwardedProto}://${hostHeader}`
+        : deps.config.publicBaseUrl || `${forwardedProto}://${hostHeader}`;
+      const publicOpBase = isOpenHost ? publicOrigin : `${publicOrigin}/op`;
+      const wantsHtml = prefersHtmlHeader(
+        readHeader(req, "accept"),
+        parsedUrl.searchParams.get("format"),
+      );
+
+      const rewriteUpstreamUrls = (obj: JsonObject): JsonObject => {
+        const serialized = JSON.stringify(obj)
+          .split(`${upstreamOpBase}/gnap`)
+          .join(publicOpBase)
+          .split(upstreamOpBase)
+          .join(publicOpBase);
+        return parseJsonObject(serialized);
+      };
+
       // 0. Public overview (`GET /` and `GET /walkthrough`)
       if (
         method === "GET" &&
@@ -755,17 +773,64 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
 
         // 2d. Open Payments Quotes (`POST` & `GET /quotes`)
         if (method === "POST" && opSubpath === "/quotes") {
+          const authHeader = readHeader(req, "authorization")?.trim() ?? "";
+          if (!authHeader) {
+            sendJson(
+              res,
+              401,
+              {
+                error: "invalid_token",
+                message: "Valid GNAP access token required",
+              },
+              [["access-control-allow-origin", "*"]],
+            );
+            return;
+          }
+
           const rawStr = await readRequestBody(req);
           const parsedBody = parseJsonObject(rawStr);
           const recStr = readRequiredString(parsedBody, "receiver").trim();
-          if (recStr.startsWith(`${publicOpBase}/`)) {
-            parsedBody.receiver = `${upstreamOpBase}${recStr.slice(publicOpBase.length)}`;
+          if (recStr.includes("..")) {
+            throw new PublicUrlRejectedError("Invalid receiver URL");
           }
+          let parsedRec: URL;
+          try {
+            parsedRec = new URL(recStr);
+          } catch {
+            throw new PublicUrlRejectedError("Invalid receiver URL");
+          }
+
+          const hostOrigin = `${forwardedProto}://${hostHeader}`;
+          const isSamePublicOrigin =
+            parsedRec.origin === publicOrigin ||
+            parsedRec.origin === hostOrigin;
+
+          if (isSamePublicOrigin) {
+            if (
+              parsedRec.username.length > 0 ||
+              parsedRec.password.length > 0 ||
+              parsedRec.search.length > 0
+            ) {
+              throw new PublicUrlRejectedError("Invalid receiver URL");
+            }
+            const cleanRecPath = parsedRec.pathname.replace(/\/+$/, "");
+            const localIntentMatch =
+              /^\/(?:op\/)?incoming-payments\/([^/]+)$/.exec(cleanRecPath);
+            if (!localIntentMatch?.[1]) {
+              throw new PublicUrlRejectedError("Invalid receiver URL");
+            }
+            parsedBody.receiver = `${upstreamOpBase}/incoming-payments/${encodeURIComponent(decodeURIComponent(localIntentMatch[1]))}`;
+          } else if (parsedRec.origin === upstreamOrigin) {
+            throw new PublicUrlRejectedError("Invalid receiver URL");
+          } else {
+            assertPublicHttpsUrl(recStr);
+          }
+
           const upRes = await fetch(`${upstreamOpBase}/open-payments/quotes`, {
             method: "POST",
             headers: {
               "content-type": "application/json",
-              authorization: readHeader(req, "authorization") ?? "",
+              authorization: authHeader,
             },
             body: JSON.stringify(parsedBody),
           });
@@ -782,6 +847,11 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
         if (method === "GET" && opQuoteMatch?.[1]) {
           const upRes = await fetch(
             `${upstreamOpBase}/open-payments/quotes/${encodeURIComponent(opQuoteMatch[1])}`,
+            {
+              headers: {
+                authorization: readHeader(req, "authorization") ?? "",
+              },
+            },
           );
           const upJson = parseJsonObject(await upRes.text());
           sendJson(res, upRes.status, rewriteUpstreamUrls(upJson), [
@@ -1170,11 +1240,29 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
         sendJson(res, 400, { error: err.message, code: err.code });
         return;
       }
-      const message = err instanceof Error ? err.message : String(err);
+      const message = err instanceof Error ? err.message : "";
       const isNotFound =
         message.toLowerCase().includes("404") ||
         message.toLowerCase().includes("not found");
-      sendJson(res, isNotFound ? 404 : 400, { error: message });
+      if (isNotFound) {
+        sendJson(res, 404, { error: "Resource not found" });
+        return;
+      }
+      const isSafeValidationMessage =
+        message === "Invalid JSON payload" ||
+        message === "Expected a JSON object payload" ||
+        message === "Request payload exceeds 1 MB limit" ||
+        message.startsWith('Missing or empty string field "') ||
+        message.startsWith("Wallet address ") ||
+        message.startsWith("Invalid integer minor-unit amount:") ||
+        message.startsWith(
+          "Outgoing payment blocked by sanctions screening:",
+        ) ||
+        message.startsWith("Merchant account ") ||
+        message.startsWith("Account ");
+      sendJson(res, 400, {
+        error: isSafeValidationMessage ? message : "Invalid request",
+      });
     }
   });
 }

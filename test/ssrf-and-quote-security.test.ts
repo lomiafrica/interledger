@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createServer, type Server } from "node:http";
+import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { loadConfigFromEnv } from "../src/config.js";
@@ -554,6 +554,191 @@ describe("Open Payments SSRF, redirect, parser-leak, peer-endpoint, and GNAP sco
     } finally {
       await twin.stop();
       await nonJsonTwin.stop();
+    }
+  });
+
+  it("handles malformed request URLs and Host headers without crashing, hides internal upstream URLs on 404, and blocks proxy-boundary bypasses", async () => {
+    // C1: Raw scheme-relative request target `GET //[::1` & out-of-range forwarded host port must not crash server
+    const rawMalformedStatus = await new Promise<number>((resolve, reject) => {
+      const r = httpRequest(
+        {
+          host: "127.0.0.1",
+          port: running.port,
+          method: "GET",
+          path: "//[::1",
+        },
+        (resp) => {
+          resp.resume();
+          resp.on("end", () => resolve(resp.statusCode ?? 0));
+        },
+      );
+      r.on("error", reject);
+      r.end();
+    });
+    assert.ok(
+      rawMalformedStatus === 400 ||
+        rawMalformedStatus === 401 ||
+        rawMalformedStatus === 404,
+    );
+
+    const malformedHostRes = await fetch(`${running.baseUrl}/health`, {
+      headers: { "x-lomi-public-host": "localhost:99999" },
+    });
+    assert.equal(malformedHostRes.status, 200);
+
+    // W1: Public 404s must never leak internal upstream loopback URL/port
+    for (const checkPath of [
+      "/op/incoming-payments/does-not-exist",
+      "/op/cus_notarealhandle999",
+      "/op/cus_notarealhandle999/jwks.json",
+    ]) {
+      const notFoundRes = await fetch(`${running.baseUrl}${checkPath}`);
+      const notFoundBody = await notFoundRes.text();
+      assert.equal(notFoundRes.status, 404);
+      assert.ok(
+        !notFoundBody.includes("127.0.0.1") &&
+          !notFoundBody.includes(String(cluster.nodeA.baseUrl)),
+        `Internal upstream URL leaked in ${checkPath}: ${notFoundBody}`,
+      );
+    }
+
+    // C2: Proxy boundary blocks dot-segment traversal AND blocks direct nodeA loopback port oracle (400, not 404)
+    const token = await requestQuoteToken();
+    const traversalRes = await fetch(`${running.baseUrl}/op/quotes`, {
+      method: "POST",
+      headers: {
+        authorization: `GNAP ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        walletAddress: "https://interledger.lomi.africa/op/sost",
+        receiver: "https://interledger.lomi.africa/op/../assets",
+      }),
+    });
+    assert.equal(traversalRes.status, 400);
+
+    const nodeAPortProbeRes = await fetch(`${running.baseUrl}/op/quotes`, {
+      method: "POST",
+      headers: {
+        authorization: `GNAP ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        walletAddress: "https://interledger.lomi.africa/op/sost",
+        receiver: `${cluster.nodeA.baseUrl}/incoming-payments/00000000-0000-0000-0000-000000000000`,
+      }),
+    });
+    assert.equal(nodeAPortProbeRes.status, 400);
+
+    // W3: Fractional minor-unit amounts and malformed walletAddress return 400 (not 500)
+    const fullGrantRes = await fetch(`${running.baseUrl}/op`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        access_token: {
+          access: [
+            { type: "incoming-payment", actions: ["create"] },
+            { type: "quote", actions: ["create"] },
+          ],
+        },
+      }),
+    });
+    const fullToken =
+      readStringField(
+        readObjectField(
+          parseJsonObject(await fullGrantRes.text()),
+          "access_token",
+        ) ?? {},
+        "value",
+      ) ?? "";
+
+    const badAmountRes = await fetch(
+      `${running.baseUrl}/op/incoming-payments`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `GNAP ${fullToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          walletAddress: "https://interledger.lomi.africa/op/sost",
+          incomingAmount: { value: "12.34", assetCode: "XOF", assetScale: 0 },
+        }),
+      },
+    );
+    assert.equal(badAmountRes.status, 400);
+
+    const badWalletRes = await fetch(`${running.baseUrl}/op/quotes`, {
+      method: "POST",
+      headers: {
+        authorization: `GNAP ${fullToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        walletAddress: "http://[::1",
+        receiver:
+          "https://interledger.lomi.africa/op/incoming-payments/00000000-0000-0000-0000-000000000000",
+      }),
+    });
+    assert.equal(badWalletRes.status, 400);
+
+    // W4: Seeded interactive grant without continuation token cannot be exchanged via /op/continue/:id
+    cluster.nodeA.seedInteractiveGrant("seeded-no-cont-1", [
+      { type: "outgoing-payment" },
+    ]);
+    await cluster.lomiIdp.acceptInteraction("seeded-no-cont-1");
+    const contBypassRes = await fetch(
+      `${running.baseUrl}/op/continue/seeded-no-cont-1`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      },
+    );
+    assert.equal(contBypassRes.status, 401);
+
+    // W5: Empty JSON object {} from remote HTTPS endpoint is rejected as invalid incoming payment (502)
+    const emptyJsonTwin = new RhyzaTwinNode({
+      nodeName: "empty-json-twin",
+      ilpAddress: "g.lomi.emptyjson",
+      publicFetchImpl: async () =>
+        new Response("{}", {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    });
+    await emptyJsonTwin.start();
+    try {
+      const g = await fetch(`${emptyJsonTwin.baseUrl}/gnap`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          access_token: { access: [{ type: "quote", actions: ["create"] }] },
+        }),
+      });
+      const tok =
+        readStringField(
+          readObjectField(parseJsonObject(await g.text()), "access_token") ??
+            {},
+          "value",
+        ) ?? "";
+      const emptyObjQuote = await fetch(
+        `${emptyJsonTwin.baseUrl}/open-payments/quotes`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `GNAP ${tok}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            walletAddress: `${emptyJsonTwin.baseUrl}/sost`,
+            receiver: "https://public.partner.example/empty-object",
+          }),
+        },
+      );
+      assert.equal(emptyObjQuote.status, 502);
+    } finally {
+      await emptyJsonTwin.stop();
     }
   });
 });
