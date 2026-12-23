@@ -4,6 +4,7 @@ export * from "./config.js";
 export * from "./fx/rates-service.js";
 export * from "./http/lab-pages.js";
 export * from "./http/page-chrome.js";
+export * from "./http/safe-url.js";
 export * from "./http/server.js";
 export * from "./ilp/oer-packet.js";
 export * from "./json.js";

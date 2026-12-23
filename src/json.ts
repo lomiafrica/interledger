@@ -26,8 +26,12 @@ export function isJsonObject(
 }
 
 export function parseJsonText(raw: string): JsonValue {
-  // SAFETY: JSON.parse returns primitives, arrays, or plain key-value objects matching JsonValue.
-  return JSON.parse(raw) as JsonValue;
+  try {
+    // SAFETY: JSON.parse returns primitives, arrays, or plain key-value objects matching JsonValue.
+    return JSON.parse(raw) as JsonValue;
+  } catch {
+    throw new Error("Invalid JSON payload");
+  }
 }
 
 export function parseJsonObject(raw: string): JsonObject {

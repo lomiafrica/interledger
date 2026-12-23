@@ -61,6 +61,7 @@ import {
   renderTransactionDetailPage,
 } from "./lab-pages.js";
 import { prefersHtmlHeader } from "./page-chrome.js";
+import { PublicUrlRejectedError, assertPublicHttpsUrl } from "./safe-url.js";
 
 export interface RunningAdapterServer {
   server: Server;
@@ -220,9 +221,17 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
     const forwardedHost =
       readHeader(req, "x-lomi-public-host") ??
       readHeader(req, "x-forwarded-host");
-    const forwardedProto = readHeader(req, "x-forwarded-proto") ?? "http";
-    const hostHeader =
+    const rawProto =
+      readHeader(req, "x-forwarded-proto")
+        ?.split(",")[0]
+        ?.trim()
+        .toLowerCase() ?? "http";
+    const forwardedProto = rawProto === "https" ? "https" : "http";
+    const candidateHost =
       forwardedHost?.split(",")[0]?.trim() || req.headers.host || "localhost";
+    const hostHeader = /^[a-z0-9[\].:-]{1,255}$/i.test(candidateHost)
+      ? candidateHost
+      : "localhost";
     const parsedUrl = new URL(
       req.url ?? "/",
       `${forwardedProto}://${hostHeader}`,
@@ -380,16 +389,26 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
             ? rawAsset
             : "USD";
 
+        let hasValidPeerEndpoint = false;
+        if (outgoingEndpoint.length > 0) {
+          try {
+            assertPublicHttpsUrl(outgoingEndpoint);
+            hasValidPeerEndpoint = true;
+          } catch {
+            hasValidPeerEndpoint = false;
+          }
+        }
+
         if (
           !peerName ||
           !ilpStaticAddress ||
-          !/^https?:\/\/.+/i.test(outgoingEndpoint) ||
+          !hasValidPeerEndpoint ||
           !/^[a-z0-9][a-z0-9._-]{1,80}$/i.test(ilpStaticAddress)
         ) {
           if (!isForm) {
             sendJson(res, 400, {
               error:
-                "peerName, valid ilpStaticAddress, and http(s) outgoingEndpoint are required",
+                "peerName, valid ilpStaticAddress, and public https outgoingEndpoint are required",
             });
           } else {
             sendHtml(
@@ -738,9 +757,9 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
         if (method === "POST" && opSubpath === "/quotes") {
           const rawStr = await readRequestBody(req);
           const parsedBody = parseJsonObject(rawStr);
-          const recStr = readStringField(parsedBody, "receiver");
-          if (recStr && recStr.startsWith(publicOpBase)) {
-            parsedBody.receiver = recStr.replace(publicOpBase, upstreamOpBase);
+          const recStr = readRequiredString(parsedBody, "receiver").trim();
+          if (recStr.startsWith(`${publicOpBase}/`)) {
+            parsedBody.receiver = `${upstreamOpBase}${recStr.slice(publicOpBase.length)}`;
           }
           const upRes = await fetch(`${upstreamOpBase}/open-payments/quotes`, {
             method: "POST",
@@ -752,7 +771,7 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
           });
           const upJson = parseJsonObject(await upRes.text());
           const outQuote = rewriteUpstreamUrls(upJson);
-          if (recStr) outQuote.receiver = recStr;
+          if (upRes.ok) outQuote.receiver = recStr;
           sendJson(res, upRes.status, outQuote, [
             ["access-control-allow-origin", "*"],
           ]);
@@ -1145,6 +1164,10 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
           extra.remainingXof = err.remainingXof;
         }
         sendJson(res, 400, extra);
+        return;
+      }
+      if (err instanceof PublicUrlRejectedError) {
+        sendJson(res, 400, { error: err.message, code: err.code });
         return;
       }
       const message = err instanceof Error ? err.message : String(err);

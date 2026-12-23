@@ -1,6 +1,7 @@
 import { LomiInterledgerAdapter } from "./adapter/interledger-adapter.js";
-import { loadConfigFromEnv } from "./config.js";
+import { isPublicDeployment, loadConfigFromEnv } from "./config.js";
 import { LomiFxRatesService } from "./fx/rates-service.js";
+import { createSafePublicFetch } from "./http/safe-url.js";
 import { startAdapterHttpServer } from "./http/server.js";
 import { LomiLedgerStore } from "./ledger/store.js";
 import { RhyzaAdminClient } from "./rhyza/admin-client.js";
@@ -74,7 +75,17 @@ async function main(): Promise<void> {
     baseUrl: config.rhyzaIdpUrl,
     idpSecret: config.rhyzaIdpSecret,
   });
-  const openPaymentsClient = new OpenPaymentsClient();
+  const openPaymentsClient = new OpenPaymentsClient(
+    isPublicDeployment(config)
+      ? {
+          fetchImpl: createSafePublicFetch({
+            trustedInternalOrigins: new Set([
+              new URL(config.rhyzaOpenPaymentsUrl).origin,
+            ]),
+          }),
+        }
+      : {},
+  );
 
   const adapter = new LomiInterledgerAdapter({
     config,

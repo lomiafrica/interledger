@@ -52,6 +52,8 @@ describe("Two-peer Rhyza corridor E2E (Node A WAEMU XOF <-> Node B East Africa K
 
     await nodeA.start();
     await nodeB.start();
+    nodeA.addTrustedInternalOrigin(nodeB.baseUrl);
+    nodeB.addTrustedInternalOrigin(nodeA.baseUrl);
 
     peerBAdmin = new RhyzaAdminClient({ baseUrl: nodeB.baseUrl });
     peerBAse = createServer(async (req, res) => {

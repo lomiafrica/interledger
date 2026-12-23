@@ -5,6 +5,10 @@ import { LomiInterledgerAdapter } from "../adapter/interledger-adapter.js";
 import type { InterledgerConfig } from "../config.js";
 import { LomiFxRatesService } from "../fx/rates-service.js";
 import {
+  assertPublicHttpsUrl,
+  createSafePublicFetch,
+} from "../http/safe-url.js";
+import {
   parseJsonObject,
   readObjectField,
   readStringField,
@@ -88,6 +92,8 @@ export async function createEmbeddedSandboxCluster(
 
   await nodeA.start();
   await nodeB.start();
+  nodeA.addTrustedInternalOrigin(nodeB.baseUrl);
+  nodeB.addTrustedInternalOrigin(nodeA.baseUrl);
 
   const peerBAdmin = new RhyzaAdminClient({ baseUrl: nodeB.baseUrl });
   const peerBAseServer: Server = createServer(async (req, res) => {
@@ -157,7 +163,11 @@ export async function createEmbeddedSandboxCluster(
     store,
     adminClient: lomiAdmin,
     idpClient: lomiIdp,
-    openPaymentsClient: new OpenPaymentsClient(),
+    openPaymentsClient: new OpenPaymentsClient({
+      fetchImpl: createSafePublicFetch({
+        trustedInternalOrigins: new Set([nodeA.baseUrl, nodeB.baseUrl]),
+      }),
+    }),
     fxService,
   });
 
@@ -324,6 +334,7 @@ export async function createEmbeddedSandboxCluster(
   const registerExternalSandboxPeer = async (
     input: SandboxPeerRegistrationInput,
   ): Promise<SandboxPeerRegistrationResult> => {
+    assertPublicHttpsUrl(input.outgoingEndpoint);
     if (registeredPeerCount >= MAX_REGISTERED_SANDBOX_PEERS) {
       throw new Error("Sandbox peer registration capacity reached");
     }

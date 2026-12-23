@@ -48,6 +48,8 @@ async function runDemoCorridor(): Promise<void> {
 
   await nodeA.start();
   await nodeB.start();
+  nodeA.addTrustedInternalOrigin(nodeB.baseUrl);
+  nodeB.addTrustedInternalOrigin(nodeA.baseUrl);
 
   // Auto-approve outgoing payments on Peer Node B (simulating the remote institution's ASE)
   const peerBAdmin = new RhyzaAdminClient({ baseUrl: nodeB.baseUrl });
