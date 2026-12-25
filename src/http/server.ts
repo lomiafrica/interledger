@@ -256,11 +256,9 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
         `${forwardedProto}://${hostHeader}`,
       );
       const pathname = parsedUrl.pathname.replace(/\/+$/, "") || "/";
-      const isOpenHost = hostHeader.toLowerCase().startsWith("open.");
-      const publicOrigin = isOpenHost
-        ? `${forwardedProto}://${hostHeader}`
-        : deps.config.publicBaseUrl || `${forwardedProto}://${hostHeader}`;
-      const publicOpBase = isOpenHost ? publicOrigin : `${publicOrigin}/op`;
+      const publicOrigin =
+        deps.config.publicBaseUrl || `${forwardedProto}://${hostHeader}`;
+      const publicOpBase = `${publicOrigin}/op`;
       const wantsHtml = prefersHtmlHeader(
         readHeader(req, "accept"),
         parsedUrl.searchParams.get("format"),
@@ -319,14 +317,14 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
             "GET /health",
             "GET /ready",
             "GET /rates?base=XOF",
-            `GET ${isOpenHost ? "" : "/op"}/:pathName`,
-            `GET ${isOpenHost ? "" : "/op"}/:pathName/jwks.json`,
-            `POST ${isOpenHost ? "/" : "/op"} (GNAP Grant Request)`,
-            `POST ${isOpenHost ? "" : "/op"}/incoming-payments`,
-            `GET ${isOpenHost ? "" : "/op"}/incoming-payments/:id`,
-            `POST ${isOpenHost ? "" : "/op"}/quotes`,
-            `GET ${isOpenHost ? "" : "/op"}/quotes/:id`,
-            `POST ${isOpenHost ? "" : "/op"}/ilp (ILP-over-HTTP binary OER 0x0c + JSON)`,
+            "GET /op/:pathName",
+            "GET /op/:pathName/jwks.json",
+            "POST /op (GNAP Grant Request)",
+            "POST /op/incoming-payments",
+            "GET /op/incoming-payments/:id",
+            "POST /op/quotes",
+            "GET /op/quotes/:id",
+            "POST /op/ilp (ILP-over-HTTP binary OER 0x0c + JSON)",
           ],
         });
         return;
@@ -338,7 +336,7 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
           res,
           200,
           renderPeeringPage({
-            publicOpBase: "https://open.lomi.africa",
+            publicOpBase,
           }),
         );
         return;
@@ -359,10 +357,10 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
               res,
               400,
               renderPeeringPage({
-                publicOpBase: "https://open.lomi.africa",
+                publicOpBase,
                 banner: {
                   kind: "err",
-                  text: "Self-serve sandbox peering is disabled in external Rhyza mode.",
+                  text: "Peering disabled in external mode.",
                 },
               }),
             );
@@ -433,10 +431,10 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
               res,
               400,
               renderPeeringPage({
-                publicOpBase: "https://open.lomi.africa",
+                publicOpBase,
                 banner: {
                   kind: "err",
-                  text: "Please provide a valid peer name, static ILP address (e.g. g.partner.staging), and HTTPS ILP endpoint.",
+                  text: "Valid name, ILP address, and HTTPS endpoint required.",
                 },
               }),
             );
@@ -470,10 +468,10 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
           res,
           201,
           renderPeeringPage({
-            publicOpBase: "https://open.lomi.africa",
+            publicOpBase,
             banner: {
               kind: "ok",
-              text: `Sandbox peer "${reg.peerName}" registered with ${reg.seededLiquidityMinor.toLocaleString("en-US")} minor units of ${reg.assetCode} test liquidity. Copy your Rafiki or Rhyza snippet below.`,
+              text: `Registered "${reg.peerName}" (${reg.seededLiquidityMinor.toLocaleString("en-US")} ${reg.assetCode}).`,
             },
             registeredPeer: {
               ...reg,
@@ -515,7 +513,7 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
               store: deps.store,
               banner: {
                 kind: "err",
-                text: "Invalid operator lab key. Public visitors can inspect the walkthrough and ledger without running a new transfer.",
+                text: "Invalid X-Lab-Key.",
               },
             }),
           );
@@ -531,7 +529,7 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
               store: deps.store,
               banner: {
                 kind: "err",
-                text: "Embedded corridor simulator is disabled in external Rhyza mode.",
+                text: "Simulator disabled in external mode.",
               },
             }),
           );
@@ -547,7 +545,7 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
             store: deps.store,
             banner: {
               kind: "ok",
-              text: "Corridor round-trip settled (+10,000 XOF incoming collect, 1,000.00 KES outgoing supplier payment, three-way reconcile clean).",
+              text: "Corridor round-trip settled (+10,000 XOF / 1,000.00 KES).",
             },
             simulation,
           }),
@@ -620,7 +618,7 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
         return;
       }
 
-      // 2. Public Open Payments Auth, Resource & ILP-over-HTTP proxy (`/op/...` and root on `open.*`)
+      // 2. Public Open Payments Auth, Resource & ILP-over-HTTP proxy (`/op/...`)
       if (method === "OPTIONS") {
         res.writeHead(204, {
           "access-control-allow-origin": "*",
@@ -637,12 +635,10 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
           ? "/"
           : pathname.startsWith("/op/")
             ? pathname.slice(3)
-            : isOpenHost
-              ? pathname
-              : null;
+            : null;
 
       if (opSubpath !== null) {
-        // 2a. GNAP Grant Request (`POST /op` or `POST /` on open.*)
+        // 2a. GNAP Grant Request (`POST /op`)
         if (method === "POST" && opSubpath === "/") {
           const bodyStr = await readRequestBody(req);
           const upRes = await fetch(`${upstreamOpBase}/gnap`, {
@@ -689,7 +685,7 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
           return;
         }
 
-        // 2b. ILP-over-HTTP Peer Endpoint (`POST /op/ilp` or `POST /ilp` on open.*)
+        // 2b. ILP-over-HTTP Peer Endpoint (`POST /op/ilp`)
         if (method === "POST" && opSubpath === "/ilp") {
           const rawBuf = await readRequestBuffer(req);
           type IlpUpstreamHeaders = {
@@ -874,31 +870,8 @@ export function createAdapterHttpServer(deps: AdapterHttpServerDeps): Server {
           return;
         }
 
-        const reservedRootPaths = new Set([
-          "peering",
-          "peers",
-          "corridor",
-          "ledger",
-          "reconcile",
-          "health",
-          "healthz",
-          "ready",
-          "rates",
-          "webhooks",
-          "idp",
-          "sandbox",
-          "accounts",
-          "collect",
-          "send",
-          "transactions",
-          "ops",
-        ]);
         const opWalletMatch = /^\/([^/]+)$/.exec(opSubpath);
-        if (
-          method === "GET" &&
-          opWalletMatch?.[1] &&
-          (!isOpenHost || !reservedRootPaths.has(opWalletMatch[1]))
-        ) {
+        if (method === "GET" && opWalletMatch?.[1]) {
           const pathName = decodeURIComponent(opWalletMatch[1]);
           if (deps.ensureDynamicOrgWallet) {
             await deps.ensureDynamicOrgWallet(pathName);

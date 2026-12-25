@@ -9,11 +9,6 @@
       "pattern": "interledger.lomi.africa",
       "custom_domain": true,
       "zone_name": "lomi.africa"
-    },
-    {
-      "pattern": "open.lomi.africa",
-      "custom_domain": true,
-      "zone_name": "lomi.africa"
     }
   ]
 }

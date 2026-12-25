@@ -72,8 +72,8 @@ describe("External Open Payments, STREAM ILP-over-HTTP peering & 19,579-account 
     assert.ok(INDEXED_ADDRESS_STATS.totalHandles > 15_000);
     assert.ok(INDEXED_ADDRESS_STATS.customers > 10_000);
 
-    const openHeaders = {
-      "x-lomi-public-host": "open.lomi.africa",
+    const opHeaders = {
+      "x-lomi-public-host": "interledger.lomi.africa",
       "x-forwarded-proto": "https",
       accept: "application/json",
     };
@@ -87,17 +87,17 @@ describe("External Open Payments, STREAM ILP-over-HTTP peering & 19,579-account 
       "merch_8297z52klyqyzn",
       "cus_k79ttxnuv2ahtt",
     ]) {
-      const wRes = await fetch(`${running.baseUrl}/${code}`, {
-        headers: openHeaders,
+      const wRes = await fetch(`${running.baseUrl}/op/${code}`, {
+        headers: opHeaders,
       });
       assert.equal(wRes.status, 200, `Expected 200 for ${code}`);
       const wJson = parseJsonObject(await wRes.text());
-      assert.equal(wJson.id, `https://open.lomi.africa/${code}`);
-      assert.equal(wJson.resourceServer, "https://open.lomi.africa");
-      assert.equal(wJson.authServer, "https://open.lomi.africa");
+      assert.equal(wJson.id, `https://interledger.lomi.africa/op/${code}`);
+      assert.equal(wJson.resourceServer, "https://interledger.lomi.africa/op");
+      assert.equal(wJson.authServer, "https://interledger.lomi.africa/op");
 
-      const jwksRes = await fetch(`${running.baseUrl}/${code}/jwks.json`, {
-        headers: openHeaders,
+      const jwksRes = await fetch(`${running.baseUrl}/op/${code}/jwks.json`, {
+        headers: opHeaders,
       });
       assert.equal(jwksRes.status, 200);
       const jwksJson = parseJsonObject(await jwksRes.text());
@@ -105,22 +105,22 @@ describe("External Open Payments, STREAM ILP-over-HTTP peering & 19,579-account 
     }
 
     // Un-indexed fake customer handle must return 404
-    const fakeRes = await fetch(`${running.baseUrl}/cus_notarealhandle999`, {
-      headers: openHeaders,
+    const fakeRes = await fetch(`${running.baseUrl}/op/cus_notarealhandle999`, {
+      headers: opHeaders,
     });
     assert.equal(fakeRes.status, 404);
   });
 
   it("supports self-serve peer registration (/peers/register) and settles standard W3C STREAM HMAC ILP Prepare packets", async () => {
-    const openHeaders = {
-      "x-lomi-public-host": "open.lomi.africa",
+    const opHeaders = {
+      "x-lomi-public-host": "interledger.lomi.africa",
       "x-forwarded-proto": "https",
     };
 
     // 1. Self-register an external Rafiki/Rhyza staging peer in 1 call
     const peerRegRes = await fetch(`${running.baseUrl}/peers/register`, {
       method: "POST",
-      headers: { ...openHeaders, "content-type": "application/json" },
+      headers: { ...opHeaders, "content-type": "application/json" },
       body: JSON.stringify({
         peerName: "partner-rafiki-staging",
         assetCode: "KES",
@@ -134,10 +134,10 @@ describe("External Open Payments, STREAM ILP-over-HTTP peering & 19,579-account 
       readStringField(peerRegJson, "incomingAuthToken") ?? "";
     assert.ok(issuedPeerToken.startsWith("lomi_peer_"));
 
-    // 2. Request GNAP grant on POST https://open.lomi.africa/
-    const gnapRes = await fetch(`${running.baseUrl}/`, {
+    // 2. Request GNAP grant on POST https://interledger.lomi.africa/op
+    const gnapRes = await fetch(`${running.baseUrl}/op`, {
       method: "POST",
-      headers: { ...openHeaders, "content-type": "application/json" },
+      headers: { ...opHeaders, "content-type": "application/json" },
       body: JSON.stringify({
         access_token: {
           access: [
@@ -156,16 +156,16 @@ describe("External Open Payments, STREAM ILP-over-HTTP peering & 19,579-account 
     const sostBefore =
       cluster.store.getAccount("acc_sandbox_sost")?.testBalanceMinor ?? 0;
 
-    // 3. Create incoming-payment on $open.lomi.africa/sost
-    const incRes = await fetch(`${running.baseUrl}/incoming-payments`, {
+    // 3. Create incoming-payment on $interledger.lomi.africa/op/sost
+    const incRes = await fetch(`${running.baseUrl}/op/incoming-payments`, {
       method: "POST",
       headers: {
-        ...openHeaders,
+        ...opHeaders,
         "content-type": "application/json",
         authorization: `GNAP ${gnapToken}`,
       },
       body: JSON.stringify({
-        walletAddress: "https://open.lomi.africa/sost",
+        walletAddress: "https://interledger.lomi.africa/op/sost",
         incomingAmount: { value: "25000", assetCode: "XOF", assetScale: 0 },
       }),
     });
@@ -200,10 +200,10 @@ describe("External Open Payments, STREAM ILP-over-HTTP peering & 19,579-account 
       data: streamPayload,
     });
 
-    const ilpRes = await fetch(`${running.baseUrl}/ilp`, {
+    const ilpRes = await fetch(`${running.baseUrl}/op/ilp`, {
       method: "POST",
       headers: {
-        ...openHeaders,
+        ...opHeaders,
         "content-type": "application/octet-stream",
         authorization: `Bearer ${issuedPeerToken}`,
       },

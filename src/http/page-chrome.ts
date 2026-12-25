@@ -92,10 +92,6 @@ function chromeCss(): string {
       color: #121317;
       font-size: 0.85rem;
     }
-      background: #fff;
-      font: inherit;
-      color: inherit;
-    }
     button.action {
       margin-top: 0.9rem;
       width: 100%;
@@ -308,7 +304,7 @@ export function shell(title: string, active: ActiveTab, body: string): string {
     </nav>
     ${body}
     <footer>
-      Sandbox environment only (<code>MONEY_ENVIRONMENT=test</code>, live balances locked off). Operated by lomi. (LOMI.AFRICA S.A.R.L.).
+      Sandbox only (<code>MONEY_ENVIRONMENT=test</code>) · lomi.
     </footer>
   </main>
 </body>
