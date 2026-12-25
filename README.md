@@ -2,8 +2,8 @@
 
 Open-source TypeScript adapter, Open Payments endpoint server, and ILP-over-HTTP sandbox lab connecting multi-currency merchant ledgers (`XOF`, `EUR`, `USD`) to **Rhyza** and **Open Payments**.
 
-- **Open Payments sandbox base:** [https://open.lomi.africa](https://open.lomi.africa)
-- **Self-serve Rafiki & Rhyza peering:** [https://open.lomi.africa/peering](https://open.lomi.africa/peering)
+- **Open Payments sandbox base:** [https://interledger.lomi.africa/op](https://interledger.lomi.africa/op)
+- **Self-serve Rafiki & Rhyza peering:** [https://interledger.lomi.africa/peering](https://interledger.lomi.africa/peering)
 - **Corridor walkthrough & ledger viewer:** [https://interledger.lomi.africa](https://interledger.lomi.africa)
 - **Architecture:** [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)
 - **Peering & integration guide:** [`docs/PEERING.md`](./docs/PEERING.md)
@@ -48,9 +48,9 @@ pnpm build
 | `GET`         | `/health`, `/ready`             | Public              | Liveness, readiness, and environment safety flags                                                 |
 | `GET`         | `/peering`                      | Public              | Self-serve sandbox peering page with Rafiki GraphQL & Rhyza REST snippets                         |
 | `POST`        | `/peers/register`               | Public (sandbox)    | Issue a sandbox `ILP-over-HTTP` peer token with test liquidity                                    |
-| `GET`         | `/:code`, `/:code/jwks.json`    | Public              | Root-level Open Payments wallet & Ed25519 JWKS discovery on `open.lomi.africa` (also `/op/:code`) |
-| `POST`        | `/` (`/op`)                     | Public              | Open Payments GNAP grant request endpoint                                                         |
-| `POST`, `GET` | `/incoming-payments`, `/quotes` | `GNAP` token        | Open Payments resource endpoints                                                                  |
-| `POST`        | `/ilp` (`/op/ilp`)              | `Bearer` peer token | `ILP-over-HTTP` binary OER `0x0c` STREAM packet & JSON test endpoint                              |
+| `GET`         | `/op/:code`, `/op/:code/jwks.json` | Public           | Open Payments wallet & Ed25519 JWKS discovery                                                     |
+| `POST`        | `/op`                           | Public              | Open Payments GNAP grant request endpoint                                                         |
+| `POST`, `GET` | `/op/incoming-payments`, `/op/quotes` | `GNAP` token  | Open Payments resource endpoints                                                                  |
+| `POST`        | `/op/ilp`                       | `Bearer` peer token | `ILP-over-HTTP` binary OER `0x0c` STREAM packet & JSON test endpoint                              |
 | `GET`         | `/rates?base=XOF&peerId=...`    | Internal            | Rhyza FX Pull endpoint                                                                            |
 | `POST`        | `/webhooks/rhyza`               | HMAC signature      | Rhyza webhook listener (`payment_intent.*`, `payment.*`, `grant.revoked`)                         |

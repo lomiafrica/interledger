@@ -23,4 +23,4 @@ FX_RATE_TTL_SECS=300
 
 ## Edge Proxy (`edge/`)
 
-The Cloudflare Worker in `edge/worker.mjs` routes custom domains (`open.lomi.africa` and `interledger.lomi.africa`) to the container origin, setting `x-lomi-public-host` and `x-forwarded-proto: https`. Set `UPSTREAM_ORIGIN` in `edge/worker.mjs` to your container's HTTPS origin before running `wrangler deploy`.
+The Cloudflare Worker in `edge/worker.mjs` routes `interledger.lomi.africa` to the container origin, setting `x-lomi-public-host` and `x-forwarded-proto: https`. Set `UPSTREAM_ORIGIN` in `edge/worker.mjs` to your container's HTTPS origin before running `wrangler deploy`.
